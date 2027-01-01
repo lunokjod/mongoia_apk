@@ -16,4 +16,5 @@
     <string name="speech_not_available">Speech recognition is not available on this device.</string>
     <string name="mic_permission_denied">Microphone permission denied.</string>
     <string name="no_heard">I didn\'t hear you well.</string>
+    <string name="image_open_failed">No app can open this image.</string>
 </resources>

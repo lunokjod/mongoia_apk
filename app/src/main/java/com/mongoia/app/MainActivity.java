@@ -222,12 +222,12 @@ public class MainActivity extends Activity {
         settings.setOnClickListener(v -> showSettings());
         requestLocation();
         requestImagePermission();
-        PhoneTools.setImageListener((bytes, prompt) ->
-                runOnUiThread(() -> appendImageThumbnail(bytes)));
+        PhoneTools.setImageListener((bytes, caption) ->
+                runOnUiThread(() -> appendImageThumbnail(bytes, caption)));
     }
 
-    /* Thumbnail of the analysed image inside the chat log */
-    private void appendImageThumbnail(byte[] data) {
+    /* Thumbnail inside the chat log; tapping it opens the image file in the phone's viewer */
+    private void appendImageThumbnail(byte[] data, String caption) {
         try {
             android.graphics.BitmapFactory.Options bounds = new android.graphics.BitmapFactory.Options();
             bounds.inJustDecodeBounds = true;
@@ -251,14 +251,67 @@ public class MainActivity extends Activity {
             int h = Math.max(1, Math.round(bmp.getHeight() * scale));
             android.graphics.Bitmap thumb = android.graphics.Bitmap.createScaledBitmap(bmp, w, h, true);
 
+            final android.net.Uri uri = saveShownImage(data);
+
             logContent.append('\n');
             int start = logContent.length();
             logContent.append(" ");
             logContent.setSpan(new android.text.style.ImageSpan(this, thumb),
                     start, start + 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            if (uri != null) {
+                logContent.setSpan(new android.text.style.ClickableSpan() {
+                    @Override public void onClick(View widget) {
+                        openImageFile(uri);
+                    }
+                    @Override public void updateDrawState(android.text.TextPaint ds) {
+                        ds.setUnderlineText(false);
+                    }
+                }, start, start + 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
             logContent.append('\n');
+            if (caption != null && !caption.trim().isEmpty()) logContent.append(caption.trim()).append('\n');
             refreshLog();
         } catch (Exception ignored) {}
+    }
+
+    /* Keeps the image in cacheDir/shown (served by SharedImageProvider) and prunes the old ones */
+    private android.net.Uri saveShownImage(byte[] data) {
+        try {
+            java.io.File dir = SharedImageProvider.dir(this);
+            String ext = ".png";
+            String mime = PhoneTools.detectImageMime(data);
+            if (mime != null) {
+                if (mime.contains("jpeg")) ext = ".jpg";
+                else if (mime.contains("gif")) ext = ".gif";
+                else if (mime.contains("webp")) ext = ".webp";
+            }
+            java.io.File f = new java.io.File(dir, "img_" + System.currentTimeMillis() + ext);
+            try (java.io.FileOutputStream fos = new java.io.FileOutputStream(f)) {
+                fos.write(data);
+            }
+            /* keep the last 30 images */
+            java.io.File[] files = dir.listFiles();
+            if (files != null && files.length > 30) {
+                java.util.Arrays.sort(files, java.util.Comparator.comparingLong(java.io.File::lastModified));
+                for (int i = 0; i < files.length - 30; i++) files[i].delete();
+            }
+            return SharedImageProvider.uriFor(f);
+        } catch (Exception e) {
+            android.util.Log.i("MongoIA", "could not save the shown image: " + e);
+            return null;
+        }
+    }
+
+    private void openImageFile(android.net.Uri uri) {
+        android.content.Intent i = new android.content.Intent(android.content.Intent.ACTION_VIEW)
+                .setDataAndType(uri, "image/*")
+                .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        | android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            startActivity(i);
+        } catch (Exception e) {
+            appendLog(getString(R.string.image_open_failed));
+        }
     }
 
     /* Permission to read images (screenshots / photos) for the analyze_image tool */

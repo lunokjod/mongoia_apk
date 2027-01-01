@@ -305,6 +305,17 @@ public final class PhoneTools {
                 """,
                 REQ_NOTIF, PhoneTools::clearNotifications));
 
+        add(new Tool("show_image",
+                "Show an image to the user in the chat: a picture from the internet (url), a file on the "
+                        + "phone (path / content:// URI) or the latest screenshot/photo. The thumbnail is "
+                        + "displayed in the conversation and tapping it opens the full image in the phone's "
+                        + "viewer. It does not analyse the image (use analyze_image for that).",
+                "mostrar ensenyar imatge imatges foto fotos captura pantalla screenshot mostrar imatge show display image picture photo veure",
+                """
+                {"type":"object","properties":{"url":{"type":"string","description":"http(s) URL of the image."},"path":{"type":"string","description":"Local path or content:// URI of the image."},"latest":{"type":"string","enum":["screenshot","photo","any"],"description":"Instead of url/path: the latest screenshot or photo on the phone."},"caption":{"type":"string","description":"Optional text shown under the image."}}}
+                """,
+                PhoneTools::showImage));
+
         add(new Tool("list_sessions",
                 "List the previous chat sessions kept on the phone: id, title (taken from the user's first "
                         + "message), date of the first and of the last message and number of turns, newest first.",
@@ -407,8 +418,9 @@ public final class PhoneTools {
                 + "shade, quick settings, lock, screenshot), inspect the screen, tap by text, WRITE TEXT into "
                 + "fields (type_text), press enter/search/delete, and read or "
                 + "clear notifications. You can also check which control options are enabled or disabled "
-                + "(accessibility, notification access) and how to enable them, and consult the previous chat "
-                + "sessions kept on the phone (list them, search text in them, or read/resume one). "
+                + "(accessibility, notification access) and how to enable them, consult the previous chat "
+                + "sessions kept on the phone (list them, search text in them, or read/resume one), and show "
+                + "images to the user in the chat (show_image: URL, file or latest screenshot/photo). "
                 + "Call this tool first with a short "
                 + "query describing the action; the matching tools are returned and become available for you to "
                 + "call afterwards.";
@@ -441,7 +453,7 @@ public final class PhoneTools {
         return "apps/URLs, calls/SMS, maps, alarms/timers, volume, brightness, flashlight, "
                 + "settings (wifi, bluetooth...), media, camera, device status, "
                 + "accessibility (global actions, inspect screen, tap by text, type text), notifications, "
-                + "previous chat sessions (list, read/resume and search)";
+                + "previous chat sessions (list, read/resume and search), images (show to the user, analyze)";
     }
 
     /* --------------------------------- Cerca --------------------------------- */
@@ -1351,15 +1363,70 @@ public final class PhoneTools {
 
     private static final int MAX_IMAGE_BYTES = 32 * 1024 * 1024;
 
-    /** Notifies the UI when an image is analysed (to show a thumbnail in the chat). */
+    /** Notifies the UI when an image has to be shown in the chat (analyze_image or show_image). */
     public interface ImagePreviewListener {
-        void onImageAnalyzed(byte[] imageBytes, String prompt);
+        void onImage(byte[] imageBytes, String caption);
     }
 
     private static volatile ImagePreviewListener imageListener;
 
     public static void setImageListener(ImagePreviewListener listener) {
         imageListener = listener;
+    }
+
+    /* Shows an image to the user (no vision model involved); tapping it opens the file */
+    private static String showImage(Context ctx, JSONObject args) {
+        String url = args.optString("url", "").trim();
+        String path = args.optString("path", "").trim();
+        String latest = args.optString("latest", "").trim().toLowerCase(Locale.ROOT);
+        String caption = args.optString("caption", "").trim();
+        if (url.isEmpty() && path.isEmpty() && latest.isEmpty()) {
+            return "Error: give a url, a path or latest=screenshot|photo|any.";
+        }
+
+        String name = "";
+        byte[] imgBytes;
+        try {
+            if (!url.isEmpty()) {
+                imgBytes = downloadImage(url);
+                if (imgBytes == null) return "Error: could not download the image from the URL.";
+                name = url;
+            } else {
+                Uri uri;
+                if (!path.isEmpty()) {
+                    uri = path.startsWith("content://") ? Uri.parse(path) : Uri.fromFile(new File(path));
+                } else {
+                    if (!hasImageReadPermission(ctx)) {
+                        return "Error: missing permission to read images from the phone. Grant the "
+                                + "photos/storage access permission to MongoIA (it is requested when the app starts).";
+                    }
+                    uri = latestImageUri(ctx, latest.isEmpty() ? "any" : latest);
+                    if (uri == null) return "No image found (" + (latest.isEmpty() ? "any" : latest) + ") on the phone.";
+                }
+                imgBytes = readImageUri(ctx, uri);
+                if (imgBytes == null) return "Error: could not read the image.";
+                name = uri.getLastPathSegment() != null ? uri.getLastPathSegment() : "image";
+            }
+        } catch (SecurityException se) {
+            return "Error: missing permission to read the image (" + se.getClass().getSimpleName() + ").";
+        } catch (Exception e) {
+            return "Error reading the image: " + e.getClass().getSimpleName() + ": " + e.getMessage();
+        }
+
+        if (imgBytes == null || imgBytes.length == 0) return "Error: the image is empty.";
+        if (imgBytes.length > MAX_IMAGE_BYTES) return "Error: the image is too large (max 32 MiB).";
+        if (detectImageMime(imgBytes) == null) {
+            return "Error: the file is not a JPEG, PNG, GIF or WebP image.";
+        }
+
+        ImagePreviewListener listener = imageListener;
+        if (listener == null) return "Error: the chat is not available to show the image.";
+        try {
+            listener.onImage(imgBytes, caption);
+        } catch (Exception e) {
+            return "Error showing the image: " + e.getClass().getSimpleName() + ": " + e.getMessage();
+        }
+        return "Image shown to the user in the chat (" + name + "). Tap it to open it.";
     }
 
     private static String analyzeImage(Context ctx, JSONObject args) {
@@ -1406,7 +1473,7 @@ public final class PhoneTools {
         ImagePreviewListener listener = imageListener;
         if (listener != null) {
             try {
-                listener.onImageAnalyzed(imgBytes, prompt);
+                listener.onImage(imgBytes, "");
             } catch (Exception ignored) {}
         }
 
@@ -1496,7 +1563,7 @@ public final class PhoneTools {
     }
 
     /* MIME from magic bytes (DeepSeek detects the format from the content, not the name) */
-    private static String detectImageMime(byte[] b) {
+    static String detectImageMime(byte[] b) {
         if (b == null || b.length < 12) return null;
         if ((b[0] & 0xFF) == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G') return "image/png";
         if ((b[0] & 0xFF) == 0xFF && (b[1] & 0xFF) == 0xD8 && (b[2] & 0xFF) == 0xFF) return "image/jpeg";

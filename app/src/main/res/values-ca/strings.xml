@@ -16,4 +16,5 @@
     <string name="speech_not_available">El reconeixement de veu no està disponible en aquest dispositiu.</string>
     <string name="mic_permission_denied">Permís de micròfon denegat.</string>
     <string name="no_heard">No t\'he sentit bé.</string>
+    <string name="image_open_failed">Cap aplicació pot obrir aquesta imatge.</string>
 </resources>
