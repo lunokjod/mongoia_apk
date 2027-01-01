@@ -19,7 +19,7 @@ static float smoothThink = 0.0f;
 
 /* real spectrum: one 0..1 height per frequency band (fixed x positions, no scrolling),
    uploaded as a NSIG x 1 texture */
-#define NSIG 64
+#define NSIG 128
 static float spec[NSIG];
 static float pendingSpec[NSIG];
 static volatile int pendingSpecNew = 0;
