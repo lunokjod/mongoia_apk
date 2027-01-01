@@ -95,6 +95,11 @@ Voice assistant with a 3D figure at the centre, speech transcription (STT), Deep
   - While recording, the colour is tinted red.
 - Opaque black clear (transparent mode with `setZOrderOnTop` caused crashes on some devices).
 
+### Home app
+- `MainActivity` declares `MAIN` + `CATEGORY_HOME` + `CATEGORY_DEFAULT` (in addition to `MAIN`/`LAUNCHER`), so it can be chosen as the default Home app: Settings > Apps > Default apps > Home app, or the chooser that appears when pressing Home while no default launcher is set. On a computer: `adb shell cmd package set-home-activity com.mongoia.app`.
+- `launchMode="singleTask"`: coming back to the Home app resumes the same instance, so the conversation is kept. Apps opened from the tools are started with `FLAG_ACTIVITY_NEW_TASK`, i.e. in their own task.
+- Back does nothing while MongoIA is the default Home app (`onBackPressed()` checks the resolved `MAIN`/`HOME` activity, which needs the `HOME` entry in `<queries>`).
+
 ### Other
 - `usesCleartextTraffic="false"`.
 - Permissions: INTERNET, RECORD_AUDIO, ACCESS_FINE_LOCATION, ACCESS_COARSE_LOCATION, MODIFY_AUDIO_SETTINGS, WRITE_SETTINGS, READ_EXTERNAL_STORAGE (≤32), READ_MEDIA_IMAGES.

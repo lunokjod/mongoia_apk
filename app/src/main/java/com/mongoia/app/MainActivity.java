@@ -898,6 +898,22 @@ public class MainActivity extends Activity {
         surface.onResume();
     }
 
+    /* When MongoIA is the default Home app, Back must not leave it (there is nothing behind) */
+    @Override
+    public void onBackPressed() {
+        if (isDefaultHome()) return;
+        super.onBackPressed();
+    }
+
+    private boolean isDefaultHome() {
+        android.content.Intent home = new android.content.Intent(android.content.Intent.ACTION_MAIN)
+                .addCategory(android.content.Intent.CATEGORY_HOME);
+        android.content.pm.ResolveInfo ri = getPackageManager()
+                .resolveActivity(home, PackageManager.MATCH_DEFAULT_ONLY);
+        return ri != null && ri.activityInfo != null
+                && getPackageName().equals(ri.activityInfo.packageName);
+    }
+
     @Override
     protected void onPause() {
         super.onPause();
