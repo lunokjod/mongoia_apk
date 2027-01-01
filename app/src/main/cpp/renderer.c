@@ -33,7 +33,7 @@ static GLuint quadVbo = 0;
 
 /* programs */
 static GLuint progWave = 0, progBlur = 0, progComp = 0;
-static GLint wPos = -1, wTime = -1, wLevel = -1, wSpeak = -1, wPx = -1, wSig = -1, wThink = -1;
+static GLint wPos = -1, wTime = -1, wLevel = -1, wSpeak = -1, wPx = -1, wSig = -1, wThink = -1, wRes = -1;
 static GLint bPos = -1, bTex = -1, bTexel = -1, bDir = -1;
 static GLint cPos = -1, cScene = -1, cBloom = -1, cRes = -1, cTime = -1;
 
@@ -56,57 +56,59 @@ static const char *FS_WAVE =
     "uniform float uTime;\n"
     "uniform float uLevel;\n"
     "uniform float uSpeak;\n"
-    "uniform float uPx;\n"
     "uniform float uThink;\n"
+    "uniform float uPx;\n"
+    "uniform vec2 uRes;\n"
     "uniform sampler2D uSig;\n"
     "varying vec2 vUv;\n"
     "\n"
     "void main() {\n"
-    "  vec2 p = vUv * 2.0 - 1.0;\n"
-    "  if (abs(p.y) > 0.80) { gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0); return; }\n"
+    "  /* coordinates in units of half the view width: when the view is resized (keyboard)\n"
+    "     the drawing keeps its size and only moves with the centre */\n"
+    "  vec2 p = vec2((vUv.x - 0.5) * 2.0, (vUv.y - 0.5) * 2.0 * (uRes.y / uRes.x));\n"
+    "  if (abs(p.y) > 1.80) { gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0); return; }\n"
     "\n"
     "  float t = uTime;\n"
     "  float drive = max(uLevel, uSpeak);\n"
     "\n"
-    "  /* the audio waveform lives in the middle half (1/4 + 1/2 + 1/4); the idle dance\n"
-    "     runs along the whole line */\n"
     "  float ax = abs(p.x);\n"
     "  float env = 0.0;\n"
     "  if (ax < 0.5) {\n"
-    "    /* flat across the middle (so the bands keep their detail) and rounded to 0\n"
-    "       at the corners of the window */\n"
     "    env = smoothstep(0.5, 0.41, ax);\n"
     "    env *= env;\n"
     "  }\n"
     "  float idleEnv = 1.0 - smoothstep(0.88, 1.0, ax);\n"
     "\n"
     "  vec3 col = vec3(0.0);\n"
-    "  /* five lines and their mirror image: the second half does the negative of the first */\n"
     "  for (int i = 0; i < 9; i++) {\n"
     "    float fi = float(i);\n"
     "    float sgn = (i < 5) ? 1.0 : -1.0;\n"
     "    float j = (i < 5) ? fi : fi - 5.0;\n"
     "    float mid = j - 2.0;\n"
-    "    if (sgn < 0.0 && abs(mid) < 0.5) continue;   /* the centre line is not mirrored */\n"
+    "    if (sgn < 0.0 && abs(mid) < 0.5) continue;\n"
     "    float w = 1.0 - abs(mid) * 0.5;\n"
     "\n"
     "    /* the lines themselves draw the spectrum: fixed bands in x, no scrolling */\n"
     "    float su = clamp(p.x + 0.5, 0.0, 1.0);\n"
     "    float s = texture2D(uSig, vec2(su, 0.5)).r;\n"
     "\n"
-    "    float cy = mid * 0.030;\n"
-    "    /* smooth idle dance: three harmonics, different speed and phase per line */\n"
-    "    float idle = 0.011 * sin(p.x * (2.0 + 0.6 * j) + t * (0.85 + 0.22 * j) + j * 1.3)\n"
-    "               + 0.006 * sin(p.x * (3.7 + 0.4 * j) - t * (1.15 + 0.18 * j) + j * 2.1)\n"
-    "               + 0.003 * sin(p.x * (6.1 + 0.3 * j) + t * (1.6 + 0.1 * j) + j * 0.7);\n"
+    "    float cy = mid * 0.065;\n"
+    "    float idle = 0.0238 * sin(p.x * (2.0 + 0.6 * j) + t * (0.85 + 0.22 * j) + j * 1.3)\n"
+    "               + 0.0130 * sin(p.x * (3.7 + 0.4 * j) - t * (1.15 + 0.18 * j) + j * 2.1)\n"
+    "               + 0.0065 * sin(p.x * (6.1 + 0.3 * j) + t * (1.60 + 0.10 * j) + j * 0.7);\n"
+    "    /* while the model is thinking the lines get restless */\n"
+    "    float restless = (sin(p.x * 37.0 + t * 23.0 + j * 3.1)\n"
+    "                    + sin(p.x * 61.0 - t * 17.0 + j * 1.7)) * 0.5 * 0.035 * uThink;\n"
+    "\n"
     "    float y = sgn * (cy * (1.0 + s * 1.15 * env)\n"
-    "                   + s * (0.10 + 0.13 * w) * env\n"
-    "                   + idle * idleEnv);\n"
+    "                   + s * (0.217 + 0.282 * w) * env\n"
+    "                   + idle * idleEnv\n"
+    "                   + restless * idleEnv);\n"
     "\n"
     "    float d = abs(p.y - y);\n"
-    "    float th = 0.0013 + 0.0012 * drive;\n"
+    "    float th = 0.0028 + 0.0026 * drive;\n"
     "    float core = smoothstep(th + uPx * 1.6, th - uPx * 0.6, d);\n"
-    "    float glow = exp(-d * 150.0) * 0.55 + exp(-d * 30.0) * 0.16;\n"
+    "    float glow = exp(-d * 69.0) * 0.55 + exp(-d * 14.0) * 0.16;\n"
     "\n"
     "    vec3 coreCol = mix(vec3(0.62, 0.80, 1.00), vec3(0.97, 0.99, 1.00), w);\n"
     "    vec3 glowCol = mix(vec3(0.08, 0.30, 0.95), vec3(0.36, 0.72, 1.00), w);\n"
@@ -122,7 +124,7 @@ static const char *FS_WAVE =
     "    col += coreCol * core * (0.55 + 0.45 * w);\n"
     "    col += glowCol * glow * (0.45 + 0.55 * w) * (0.75 + 0.60 * drive);\n"
     "  }\n"
-    "  col += vec3(0.18, 0.36, 0.85) * exp(-abs(p.y) * 5.0) * (0.03 + 0.05 * drive);\n"
+    "  col += vec3(0.18, 0.36, 0.85) * exp(-abs(p.y) * 2.3) * (0.03 + 0.05 * drive);\n"
     "\n"
     "  gl_FragColor = vec4(col, 1.0);\n"
     "}\n";
@@ -263,6 +265,7 @@ static void initGL(void) {
     wPx = glGetUniformLocation(progWave, "uPx");
     wSig = glGetUniformLocation(progWave, "uSig");
     wThink = glGetUniformLocation(progWave, "uThink");
+    wRes = glGetUniformLocation(progWave, "uRes");
 
     bPos = glGetAttribLocation(progBlur, "aPos");
     bTex = glGetUniformLocation(progBlur, "uTex");
@@ -441,7 +444,8 @@ Java_com_mongoia_app_GLRenderer_nativeDraw(JNIEnv *env, jobject thiz) {
     glUniform1f(wLevel, smoothLevel);
     glUniform1f(wSpeak, talk);
     glUniform1f(wThink, smoothThink);
-    glUniform1f(wPx, 2.0f / (float)sceneH);
+    glUniform1f(wPx, 2.0f / (float)sceneW);
+    glUniform2f(wRes, (float)sceneW, (float)sceneH);
     glActiveTexture(GL_TEXTURE0);
     uploadSignal();
     glUniform1i(wSig, 0);
