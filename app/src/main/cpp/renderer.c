@@ -17,7 +17,7 @@ static float speakClock = 0.0f;
 
 /* real spectrum: one 0..1 height per frequency band (fixed x positions, no scrolling),
    uploaded as a NSIG x 1 texture */
-#define NSIG 32
+#define NSIG 64
 static float spec[NSIG];
 static float pendingSpec[NSIG];
 static volatile int pendingSpecNew = 0;
@@ -70,8 +70,10 @@ static const char *FS_WAVE =
     "  float ax = abs(p.x);\n"
     "  float env = 0.0;\n"
     "  if (ax < 0.5) {\n"
-    "    float bell = 0.5 + 0.5 * cos(3.14159265 * ax * 2.0);\n"
-    "    env = bell * bell;\n"
+    "    /* flat across the middle (so the bands keep their detail) and rounded to 0\n"
+    "       at the corners of the window */\n"
+    "    env = smoothstep(0.5, 0.41, ax);\n"
+    "    env *= env;\n"
     "  }\n"
     "  float idleEnv = 1.0 - smoothstep(0.88, 1.0, ax);\n"
     "\n"
