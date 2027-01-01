@@ -86,11 +86,10 @@ static const char *FS_WAVE =
     "    if (sgn < 0.0 && abs(mid) < 0.5) continue;   /* the centre line is not mirrored */\n"
     "    float w = 1.0 - abs(mid) * 0.5;\n"
     "\n"
+    "    /* the lines themselves draw the shape: the real audio envelope, which scrolls\n"
+    "       from right to left (each line a bit behind the previous one) */\n"
     "    float su = clamp(u + j * 0.02 - 0.04, 0.0, 1.0);\n"
     "    float s = texture2D(uSig, vec2(su, 0.5)).r;\n"
-    "    /* sinusoidal shape: the real audio only sets how tall the waves are */\n"
-    "    float ph = p.x * (5.0 + 1.2 * j) + t * (2.0 + 0.35 * j) + j * 1.7;\n"
-    "    float sine = sin(ph) + 0.35 * sin(ph * 1.9 + 0.7);\n"
     "\n"
     "    float cy = mid * 0.030;\n"
     "    /* smooth idle dance: three harmonics, different speed and phase per line */\n"
@@ -98,7 +97,7 @@ static const char *FS_WAVE =
     "               + 0.006 * sin(p.x * (3.7 + 0.4 * j) - t * (1.15 + 0.18 * j) + j * 2.1)\n"
     "               + 0.003 * sin(p.x * (6.1 + 0.3 * j) + t * (1.6 + 0.1 * j) + j * 0.7);\n"
     "    float y = sgn * (cy * (1.0 + s * 2.6 * env)\n"
-    "                   + s * sine * (0.20 + 0.26 * w) * env * 0.7\n"
+    "                   + s * (0.24 + 0.30 * w) * env\n"
     "                   + idle * idleEnv);\n"
     "\n"
     "    float d = abs(p.y - y);\n"
@@ -114,23 +113,6 @@ static const char *FS_WAVE =
     "    col += coreCol * core * (0.55 + 0.45 * w);\n"
     "    col += glowCol * glow * (0.45 + 0.55 * w) * (0.75 + 0.60 * drive);\n"
     "  }\n"
-    "  /* KITT-style voice modulator: vertical bars in the middle that jump with the audio,\n"
-    "     mirrored up and down from the centre line */\n"
-    "  float barsN = 10.0;\n"
-    "  float bxv = (p.x + 0.5) * barsN;\n"
-    "  float biv = floor(bxv);\n"
-    "  float bfv = fract(bxv) - 0.5;\n"
-    "  float barU = clamp((biv + 0.5) / barsN, 0.0, 1.0);\n"
-    "  float bh = texture2D(uSig, vec2(barU, 0.5)).r;\n"
-    "  float barW = smoothstep(0.38, 0.24, abs(bfv));\n"
-    "  float btop = bh * 0.40;\n"
-    "  float dtop = abs(p.y) - btop;\n"
-    "  float bfill = smoothstep(uPx * 2.0, -uPx * 2.0, dtop) * barW;\n"
-    "  float bcap = exp(-abs(dtop) * 90.0) * barW;\n"
-    "  float bgate = step(ax, 0.5);\n"
-    "  vec3 barCol = mix(vec3(0.30, 0.62, 1.00), vec3(0.95, 0.98, 1.00), bh);\n"
-    "  col += bgate * (barCol * bfill * 0.30 + barCol * bcap * 1.30);\n"
-    "\n"
     "  col += vec3(0.18, 0.36, 0.85) * exp(-abs(p.y) * 5.0) * (0.03 + 0.05 * drive);\n"
     "\n"
     "  gl_FragColor = vec4(col, 1.0);\n"
@@ -363,13 +345,13 @@ static void pushSlot(float v) {
 /* oldest -> newest, so x = 0 on the left is the oldest sample; 5-tap moving average
    so the curves come out round instead of spiky (plain 0..1 amplitude, no centring) */
 static void uploadSignal(void) {
-    static const float k[5] = {0.10f, 0.20f, 0.40f, 0.20f, 0.10f};
+    static const float k[7] = {0.05f, 0.10f, 0.18f, 0.34f, 0.18f, 0.10f, 0.05f};
     for (int i = 0; i < NSIG; i++) {
         float acc = 0.0f;
-        for (int j = -2; j <= 2; j++) {
+        for (int j = -3; j <= 3; j++) {
             int idx = (sigHead + i + j) % NSIG;
             if (idx < 0) idx += NSIG;
-            acc += sig[idx] * k[j + 2];
+            acc += sig[idx] * k[j + 3];
         }
         int b = (int)(acc * 255.0f + 0.5f);
         if (b < 0) b = 0;
