@@ -5,10 +5,11 @@ import android.content.Context;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.text.Normalizer;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -35,6 +36,8 @@ public final class Sessions {
         public long created;
         public long updated;
         public JSONArray messages = new JSONArray();
+        /* deleted while a request was still running: its commit must not write it back */
+        boolean deleted;
     }
 
     private static Session active;
@@ -63,6 +66,7 @@ public final class Sessions {
      */
     public static void commit(Context ctx, Session s, JSONArray messages, String firstPrompt,
                               String synthesizedTitle) {
+        if (s.deleted) return;
         long now = System.currentTimeMillis();
         if (s.id.isEmpty()) {
             s.id = String.valueOf(now);
@@ -75,6 +79,11 @@ public final class Sessions {
         }
         s.updated = now;
         save(ctx, s);
+    }
+
+    /** true when the session in use is the given one. */
+    public static synchronized boolean isActive(String id) {
+        return active != null && active.id.equals(id);
     }
 
     /** read_session makes the session it reads the active one; applied after the turn is saved. */
@@ -122,6 +131,17 @@ public final class Sessions {
         for (int i = 0; i < files.length - MAX_SESSIONS; i++) files[i].delete();
     }
 
+    /* java.nio.file.Files is API 26+ and the app supports API 24 */
+    private static String readText(File f) throws java.io.IOException {
+        try (FileInputStream fis = new FileInputStream(f)) {
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = fis.read(buf)) > 0) bos.write(buf, 0, n);
+            return new String(bos.toByteArray(), StandardCharsets.UTF_8);
+        }
+    }
+
     /** All stored sessions, newest first. */
     public static List<Session> all(Context ctx) {
         List<Session> out = new ArrayList<>();
@@ -129,8 +149,7 @@ public final class Sessions {
         if (files == null) return out;
         for (File f : files) {
             try {
-                JSONObject o = new JSONObject(new String(Files.readAllBytes(f.toPath()),
-                        StandardCharsets.UTF_8));
+                JSONObject o = new JSONObject(readText(f));
                 Session s = new Session();
                 s.id = o.optString("id", f.getName().replace(".json", ""));
                 s.title = o.optString("title", "");
@@ -151,7 +170,10 @@ public final class Sessions {
         if (id == null || id.isEmpty()) return false;
         File f = new File(dir(ctx), id + ".json");
         boolean ok = f.exists() && f.delete();
-        if (ok && active != null && id.equals(active.id)) active = null;
+        if (ok && active != null && id.equals(active.id)) {
+            active.deleted = true;
+            active = null;
+        }
         if (id.equals(pendingResumeId)) pendingResumeId = null;
         return ok;
     }
@@ -240,6 +262,33 @@ public final class Sessions {
         return n.toLowerCase(Locale.ROOT);
     }
 
+    /*
+     * Position of the (normalised) query inside the original text. Normalising may change the
+     * length of the text (accents are stripped, some characters lowercase into two), so the
+     * match is looked for in the normalised copy while a map keeps the source index of every
+     * normalised character: the snippet is cut from the original text at the right place.
+     */
+    private static int[] normalizedSpan(String text, String query) {
+        if (query.isEmpty()) return null;
+        StringBuilder sb = new StringBuilder(text.length());
+        int[] map = new int[text.length() * 2 + 2];
+        int n = 0;
+        for (int i = 0; i < text.length(); i++) {
+            String piece = norm(String.valueOf(text.charAt(i)));
+            for (int k = 0; k < piece.length(); k++) {
+                if (n < map.length) map[n] = i;
+                n++;
+            }
+            sb.append(piece);
+        }
+        int at = sb.indexOf(query);
+        if (at < 0) return null;
+        int endNorm = at + query.length() - 1;
+        int startSrc = map[Math.min(at, map.length - 1)];
+        int endSrc = Math.min(text.length(), map[Math.min(endNorm, map.length - 1)] + 1);
+        return new int[]{startSrc, endSrc};
+    }
+
     /** Lines of the session matching the (normalised) query, up to maxSnippets. */
     public static List<String> matches(Session s, String query, int maxSnippets) {
         List<String> out = new ArrayList<>();
@@ -252,10 +301,10 @@ public final class Sessions {
             String content = m.optString("content", "");
             if ("user".equals(role)) content = stripMeta(content);
             String text = content.replaceAll("\\s+", " ").trim();
-            int at = norm(text).indexOf(query);
-            if (at < 0) continue;
-            int from = Math.max(0, at - 60);
-            int to = Math.min(text.length(), at + query.length() + 60);
+            int[] span = normalizedSpan(text, query);
+            if (span == null) continue;
+            int from = Math.max(0, span[0] - 60);
+            int to = Math.min(text.length(), span[1] + 60);
             out.add(("user".equals(role) ? "user: " : "assistant: ")
                     + (from > 0 ? "…" : "") + text.substring(from, to)
                     + (to < text.length() ? "…" : ""));

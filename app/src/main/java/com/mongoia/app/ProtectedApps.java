@@ -38,8 +38,15 @@ public final class ProtectedApps {
                 .getBoolean(KEY_ALL, true);
     }
 
+    /**
+     * Unknown packages count as protected: when the app on screen cannot be resolved the
+     * guards must refuse instead of letting the assistant read it.
+     */
     public static boolean isProtected(Context ctx, String pkg) {
-        if (pkg == null || pkg.isEmpty()) return false;
+        if (pkg == null || pkg.isEmpty()) return true;
+        /* MongoIA itself is never protected: the assistant has to be able to read its own
+           screen and notifications whatever the settings say */
+        if (pkg.equals(ctx.getPackageName())) return false;
         if (isDefaultProtected(ctx)) return !read(ctx, KEY_ALLOWED).contains(pkg);
         return read(ctx, KEY_PROTECTED).contains(pkg);
     }
@@ -70,6 +77,12 @@ public final class ProtectedApps {
 
     /** Message the tools return when they hit a protected app. */
     static String blockedMessage(Context ctx, String pkg) {
+        if (pkg == null || pkg.isEmpty()) {
+            return "Error: the app on screen could not be identified, so it is treated as "
+                    + "PROTECTED. MongoIA does not read its screen, its notifications or its "
+                    + "content and does not touch it. Tell the user that the app on screen "
+                    + "cannot be accessed.";
+        }
         String name = pkg;
         try {
             android.content.pm.PackageManager pm = ctx.getPackageManager();

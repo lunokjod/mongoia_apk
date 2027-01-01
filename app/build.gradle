@@ -2,7 +2,11 @@ plugins {
     id 'com.android.application'
 }
 
-def deepseekKey = System.getenv("DEEPSEEK_API_KEY") ?: ""
+/* versionName is the only source of truth (see .github/copilot-instructions.md);
+   versionCode follows it: 2.3.4 -> 20304 */
+def appVersionName = "2.4.27"
+def appVersionParts = appVersionName.tokenize(".").collect { it as int }
+def appVersionCode = appVersionParts[0] * 10000 + appVersionParts[1] * 100 + appVersionParts[2]
 
 android {
     namespace 'com.mongoia.app'
@@ -12,9 +16,8 @@ android {
         applicationId "com.mongoia.app"
         minSdk 24
         targetSdk 34
-        versionCode 1
-        versionName "2.2.0"
-        buildConfigField "String", "DEEPSEEK_API_KEY", "\"${deepseekKey}\""
+        versionCode appVersionCode
+        versionName appVersionName
         ndk {
             abiFilters 'arm64-v8a', 'armeabi-v7a'
         }

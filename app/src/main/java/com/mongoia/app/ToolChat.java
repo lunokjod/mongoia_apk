@@ -34,6 +34,8 @@ public final class ToolChat {
                 return q.isEmpty() ? ctx.getString(R.string.tc_list_apps)
                         : ctx.getString(R.string.tc_list_apps_query, cut(q));
             }
+            case "find_app":
+                return ctx.getString(R.string.tc_find_app, cut(a.optString("name")));
             case "open_url":
                 return ctx.getString(R.string.tc_open_url);
             case "dial_number":
@@ -133,7 +135,7 @@ public final class ToolChat {
             case "back": return ctx.getString(R.string.tc_a11y_back);
             case "home": return ctx.getString(R.string.tc_a11y_home);
             case "recents": return ctx.getString(R.string.tc_a11y_recents);
-            default: return ctx.getString(R.string.tc_key_enter);
+            default: return ctx.getString(R.string.tc_other);
         }
     }
 

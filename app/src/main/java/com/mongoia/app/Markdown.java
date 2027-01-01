@@ -119,6 +119,7 @@ public final class Markdown {
         return 0;
     }
 
+    /* monospace + coloured background for inline code spans and fenced blocks */
     private static void appendCodeBlock(SpannableStringBuilder out, String code) {
         int start = out.length();
         out.append(code);
@@ -148,7 +149,7 @@ public final class Markdown {
                 int close = text.indexOf('`', i + 1);
                 if (close > i) {
                     flush(out, plain);
-                    appendCodeSpan(out, text.substring(i + 1, close));
+                    appendCodeBlock(out, text.substring(i + 1, close));
                     i = close + 1;
                     continue;
                 }
@@ -258,17 +259,6 @@ public final class Markdown {
         if (end > start) out.setSpan(span, start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
     }
 
-    private static void appendCodeSpan(SpannableStringBuilder out, String code) {
-        int start = out.length();
-        out.append(code);
-        int end = out.length();
-        if (end > start) {
-            out.setSpan(new TypefaceSpan("monospace"), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            out.setSpan(new ForegroundColorSpan(COL_CODE_FG), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            out.setSpan(new BackgroundColorSpan(COL_CODE_BG), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        }
-    }
-
     /* ------------------------------ Text pla (TTS) ------------------------------ */
 
     public static String toPlainText(String md) {
@@ -280,6 +270,8 @@ public final class Markdown {
         s = s.replaceAll("(?m)^\\s*>\\s?", "");
         s = s.replaceAll("(?m)^\\s*([-*_])(?:\\s*\\1){2,}\\s*$", "");
         s = s.replaceAll("(?m)^\\s*[-*+]\\s+", "");
+        /* ordered list markers ("1. ", "2) "): the number is read aloud in a silly way */
+        s = s.replaceAll("(?m)^\\s*\\d+[.)]\\s+", "");
         s = s.replaceAll("\\*{3}([^*\\n]+?)\\*{3}", "$1");
         s = s.replaceAll("\\*{2}([^*\\n]+?)\\*{2}", "$1");
         s = s.replaceAll("\\*([^*\\n]+?)\\*", "$1");

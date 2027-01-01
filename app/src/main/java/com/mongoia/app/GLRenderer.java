@@ -10,7 +10,7 @@ public class GLRenderer implements GLSurfaceView.Renderer {
     @Override
     public void onSurfaceCreated(GL10 gl, EGLConfig config) {
         nativeInit();
-        android.util.Log.i("MongoIA", "onSurfaceCreated done");
+        Diag.d("onSurfaceCreated done");
     }
 
     @Override
@@ -23,11 +23,7 @@ public class GLRenderer implements GLSurfaceView.Renderer {
     @Override
     public void onDrawFrame(GL10 gl) {
         nativeDraw();
-        if (frames++ < 3) android.util.Log.i("MongoIA", "draw frame " + frames);
-    }
-
-    public static void setRecording(boolean on) {
-        nativeSetRecording(on ? 1.0f : 0.0f);
+        if (frames++ < 3) Diag.d("draw frame " + frames);
     }
 
     public static void setRecording(float level) {

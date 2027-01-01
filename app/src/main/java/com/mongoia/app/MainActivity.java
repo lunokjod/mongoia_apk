@@ -2,7 +2,6 @@ package com.mongoia.app;
 
 import android.Manifest;
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
@@ -52,19 +51,64 @@ public class MainActivity extends Activity {
     private int swipeStartScroll;
     /* a swipe must be a decided movement: slower than this it is a drag (scroll) */
     private static final int SWIPE_MIN_DP_PER_SECOND = 500;
-    private TextView answer;
     private TextView logText;
     private android.widget.ScrollView logScroll;
     private EditText input;
     private final android.text.SpannableStringBuilder logContent = new android.text.SpannableStringBuilder();
     private final java.util.List<FadeSpan> fadeSpans = new java.util.ArrayList<>();
+    /* spannable the fade spans were last added to (the TextView's own text or logContent) */
+    private android.text.Spannable fadeHost;
     private int fadeHash = -1;
+    /* radius of the log text drop shadow (the FadeSpan scales its alpha with the text) */
+    private float textShadowRadius;
+
+    /* image of the log (thumbnail): drawn with its own alpha so it fades like the text lines */
+    private static final class FadeImageSpan extends android.text.style.ImageSpan {
+        private int alpha = 255;
+
+        FadeImageSpan(Context ctx, android.graphics.Bitmap bmp) {
+            super(ctx, bmp);
+        }
+
+        void setAlpha(int value) {
+            alpha = Math.max(0, Math.min(255, value));
+        }
+
+        @Override
+        public void draw(android.graphics.Canvas canvas, CharSequence text, int start, int end,
+                         float x, int top, int y, int bottom, android.graphics.Paint paint) {
+            android.graphics.drawable.Drawable d = getDrawable();
+            if (d != null) d.setAlpha(alpha);
+            super.draw(canvas, text, start, end, x, top, y, bottom, paint);
+        }
+    }
 
     /* foreground colour span used only to fade the text lines near the waveform */
     private static final class FadeSpan extends android.text.style.ForegroundColorSpan {
-        FadeSpan(int color) { super(color); }
+        /* the log text has a black drop shadow; it keeps its own alpha when the text colour
+           fades, so it is scaled here with the same factor (otherwise the faded lines stay
+           black over the waveform) */
+        private final float shadowRadius;
+
+        FadeSpan(int color, float shadowRadius) {
+            super(color);
+            this.shadowRadius = shadowRadius;
+        }
+
+        @Override
+        public void updateDrawState(android.text.TextPaint ds) {
+            super.updateDrawState(ds);
+            if (shadowRadius <= 0f) return;
+            int a = Color.alpha(getForegroundColor());
+            ds.setShadowLayer(shadowRadius, 0f, 0f, Color.argb(a, 0, 0, 0));
+        }
     }
     private int streamStart = -1;
+    /* last partial Markdown rendered, so identical updates are not rendered twice */
+    private String lastStreamMd = null;
+    /* increments on every new question and on every session change: callbacks of an older
+       request (still in flight) are dropped instead of writing into the new conversation */
+    private int requestGen = 0;
 
     private SpeechRecognizer recognizer;
     private boolean listening;
@@ -90,15 +134,24 @@ public class MainActivity extends Activity {
         super.attachBaseContext(withUiLocale(newBase));
     }
 
-    /* The language chosen in Settings drives both voice recognition and the UI locale (en / es / ca) */
+    /* The language chosen in Settings drives both voice recognition and the UI locale
+       (ca / es / fr / it / pt / de; English otherwise) */
+    private static final String[] UI_LANGS = {"ca", "es", "fr", "it", "pt", "de"};
+
     private static Context withUiLocale(Context base) {
         try {
             String lang = base.getSharedPreferences("mongoia", Context.MODE_PRIVATE)
                     .getString("lang", "ca-ES");
-            String ui;
-            if (lang != null && lang.startsWith("ca")) ui = "ca";
-            else if (lang != null && lang.startsWith("es")) ui = "es";
-            else ui = "en";
+            String ui = "en";
+            if (lang != null) {
+                String lc = lang.toLowerCase(Locale.ROOT);
+                for (String code : UI_LANGS) {
+                    if (lc.startsWith(code)) {
+                        ui = code;
+                        break;
+                    }
+                }
+            }
             Locale locale = new Locale(ui);
             Locale.setDefault(locale);
             Configuration config = new Configuration(base.getResources().getConfiguration());
@@ -156,7 +209,8 @@ public class MainActivity extends Activity {
         logText.setTextColor(Color.WHITE);
         logText.setLineSpacing(dp(4), 1.0f);
         logText.setMovementMethod(android.text.method.LinkMovementMethod.getInstance());
-        logText.setShadowLayer(dp(3), 0f, 0f, Color.BLACK);
+        textShadowRadius = dp(3);
+        logText.setShadowLayer(textShadowRadius, 0f, 0f, Color.BLACK);
         logText.setOnTouchListener(recordOnLog);
         logHolder.addView(logText, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -173,16 +227,6 @@ public class MainActivity extends Activity {
         });
         textBox.addView(logScroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-
-        answer = new TextView(this);
-        answer.setTextSize(18);
-        answer.setTextColor(Color.WHITE);
-        answer.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-        answer.setLineSpacing(dp(4), 1.0f);
-        answer.setShadowLayer(dp(3), 0f, 0f, Color.BLACK);
-        answer.setVisibility(View.GONE);
-        textBox.addView(answer, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         root.addView(textBox, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -294,7 +338,6 @@ public class MainActivity extends Activity {
 
         settings.setOnClickListener(v -> showSettings());
         requestLocation();
-        requestImagePermission();
         PhoneTools.setImageListener((bytes, caption) ->
                 runOnUiThread(() -> appendImageThumbnail(bytes, caption)));
         handleAssistIntent(getIntent());
@@ -360,7 +403,7 @@ public class MainActivity extends Activity {
             logContent.append('\n');
             int start = logContent.length();
             logContent.append(" ");
-            logContent.setSpan(new android.text.style.ImageSpan(this, thumb),
+            logContent.setSpan(new FadeImageSpan(this, thumb),
                     start, start + 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             if (uri != null) {
                 logContent.setSpan(new android.text.style.ClickableSpan() {
@@ -373,6 +416,10 @@ public class MainActivity extends Activity {
                 }, start, start + 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             }
             logContent.append('\n');
+            /* the thumbnail sits alone on its line: centre it (paragraph span over the whole line) */
+            logContent.setSpan(new android.text.style.AlignmentSpan.Standard(
+                            android.text.Layout.Alignment.ALIGN_CENTER),
+                    start, logContent.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             if (caption != null && !caption.trim().isEmpty()) logContent.append(caption.trim()).append('\n');
             refreshLog();
         } catch (Exception ignored) {}
@@ -418,7 +465,8 @@ public class MainActivity extends Activity {
         }
     }
 
-    /* Permission to read images (screenshots / photos) for the analyze_image tool */
+    /* Permission to read images (screenshots / photos) for the analyze_image and show_image
+       tools: it is asked when a tool needs a local image, never at app start. */
     private void requestImagePermission() {
         String perm = android.os.Build.VERSION.SDK_INT >= 33
                 ? "android.permission.READ_MEDIA_IMAGES"
@@ -426,6 +474,14 @@ public class MainActivity extends Activity {
         if (checkSelfPermission(perm) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{perm}, REQ_IMAGES);
         }
+    }
+
+    /** Called from the tools thread when a local image has to be read. */
+    static void requestImagesPermission() {
+        java.lang.ref.WeakReference<MainActivity> ref = current;
+        final MainActivity a = ref != null ? ref.get() : null;
+        if (a == null) return;
+        a.runOnUiThread(a::requestImagePermission);
     }
 
     /* --------------------------- Location --------------------------- */
@@ -489,7 +545,6 @@ public class MainActivity extends Activity {
         box.setBackgroundColor(Color.BLACK);
 
         box.addView(overlayHeader(getString(R.string.settings), this::closeOverlay));
-        box.setPadding(dp(20), dp(16), dp(20), dp(16));
 
         TextView keyLabel = new TextView(this);
         keyLabel.setText(getString(R.string.settings_api_key));
@@ -503,7 +558,7 @@ public class MainActivity extends Activity {
         keyField.setHintTextColor(Color.parseColor("#666666"));
         keyField.setTextColor(Color.WHITE);
         keyField.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        keyField.setText(prefs.getString("api_key", ""));
+        keyField.setText(SecretStore.getApiKey(this));
         android.graphics.drawable.GradientDrawable kbg = new android.graphics.drawable.GradientDrawable();
         kbg.setColor(Color.parseColor("#2A2A2A"));
         kbg.setCornerRadius(dp(12));
@@ -613,7 +668,7 @@ public class MainActivity extends Activity {
         saveBtn.setText(getString(R.string.save));
         styleDialogButton(saveBtn, "#7FB3FF", "#2A2A2A");
         saveBtn.setOnClickListener(v -> {
-            prefs.putString("api_key", keyField.getText().toString().trim());
+            SecretStore.putApiKey(this, keyField.getText().toString().trim());
             prefs.putString(DeepSeekClient.PREF_MAX_TOOL_ROUNDS, roundsField.getText().toString().trim());
             String oldLang = prefs.getString("lang", "ca-ES");
             String newLang = langCodes[selected[0]];
@@ -641,19 +696,19 @@ public class MainActivity extends Activity {
     /* Ask the system to make MongoIA the digital assistant (ROLE_ASSISTANT, Android 10+) */
     private void requestAssistantRole() {
         if (android.os.Build.VERSION.SDK_INT < 29) {
-            appendLog(getString(R.string.settings_assistant_role) + ": Android 10 or newer is required.");
+            appendLog(getString(R.string.role_needs_android10));
             closeOverlay();
             return;
         }
         try {
             android.app.role.RoleManager rm = getSystemService(android.app.role.RoleManager.class);
             if (rm == null || !rm.isRoleAvailable(android.app.role.RoleManager.ROLE_ASSISTANT)) {
-                appendLog("ROLE_ASSISTANT is not available on this device.");
+                appendLog(getString(R.string.role_unavailable));
                 closeOverlay();
                 return;
             }
             if (rm.isRoleHeld(android.app.role.RoleManager.ROLE_ASSISTANT)) {
-                appendLog("MongoIA is already the digital assistant.");
+                appendLog(getString(R.string.role_already));
                 closeOverlay();
                 return;
             }
@@ -661,7 +716,7 @@ public class MainActivity extends Activity {
                     rm.createRequestRoleIntent(android.app.role.RoleManager.ROLE_ASSISTANT), REQ_ROLE);
         } catch (Exception e) {
             android.util.Log.i("MongoIA", "assistant role request failed: " + e);
-            appendLog("Could not request the assistant role: " + e.getClass().getSimpleName());
+            appendLog(getString(R.string.role_request_failed, e.getClass().getSimpleName()));
             closeOverlay();
         }
     }
@@ -851,6 +906,12 @@ public class MainActivity extends Activity {
         /* only auto-scroll down if the user was already at the bottom; if they scrolled up, don't force it */
         boolean atBottom = !logScroll.canScrollVertically(1);
         fadeHash = -1;
+        /* the spans live in whichever spannable was the TextView's text: remove them from there */
+        if (fadeHost != null) {
+            for (FadeSpan sp : fadeSpans) fadeHost.removeSpan(sp);
+        }
+        fadeSpans.clear();
+        fadeHost = null;
         logText.setText(logContent);
         logText.post(() -> {
             applyTextFade();
@@ -899,22 +960,34 @@ public class MainActivity extends Activity {
         float band = h * 0.22f;            /* shaded area: above and below the lines */
 
         int count = layout.getLineCount();
+        FadeImageSpan[] images = logContent.getSpans(0, logContent.length(), FadeImageSpan.class);
         float[] alphas = new float[count];
-        int hash = 17 * 31 + logContent.length();
+        int hash = 17 * 31 + logContent.length() + images.length;
         for (int i = 0; i < count; i++) {
             float mid = lt[1] + (layout.getLineTop(i) + layout.getLineBottom(i)) * 0.5f;
             float d = Math.abs(mid - centre);
-            /* fully faded on the lines, then a darker shade that recovers slowly */
+            /* 0 on the waveform band, back to full opacity once it is band*0.75 away */
             float a = Math.min(1f, Math.max(0f, (d - band * 0.25f) / (band * 0.75f)));
-            a = a * a * (3f - 2f * a) * 0.88f;
+            a = a * a * (3f - 2f * a);
             alphas[i] = a;
-            hash = hash * 31 + Math.round(a * 100f);
+            hash = hash * 31 + Math.round(a * 255f);
         }
         if (hash == fadeHash) return;
         fadeHash = hash;
 
-        for (FadeSpan sp : fadeSpans) logContent.removeSpan(sp);
+        /* the fade only changes colours (a CharacterStyle, resolved by the TextView on every
+           draw), so the spans go on the TextView's own text and the view is just invalidated:
+           setText would copy the whole log and re-layout it on every scroll step */
+        CharSequence current = logText.getText();
+        android.text.Spannable target =
+                current instanceof android.text.Spannable ? (android.text.Spannable) current : null;
+        android.text.Spannable dest = target != null ? target : logContent;
+
+        if (fadeHost != null) {
+            for (FadeSpan sp : fadeSpans) fadeHost.removeSpan(sp);
+        }
         fadeSpans.clear();
+        fadeHost = dest;
         for (int i = 0; i < count; i++) {
             if (alphas[i] >= 0.999f) continue;
             int start = layout.getLineStart(i);
@@ -922,11 +995,19 @@ public class MainActivity extends Activity {
             if (end <= start) continue;
             int base = baseColorAt(start, end);
             int color = (base & 0x00FFFFFF) | (Math.round(alphas[i] * 255f) << 24);
-            FadeSpan span = new FadeSpan(color);
-            logContent.setSpan(span, start, end, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            FadeSpan span = new FadeSpan(color, textShadowRadius);
+            dest.setSpan(span, start, end, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             fadeSpans.add(span);
         }
-        logText.setText(logContent);
+        /* the images of the log follow the opacity of the line they sit on */
+        for (FadeImageSpan img : images) {
+            int at = logContent.getSpanStart(img);
+            int line = at >= 0 ? layout.getLineForOffset(Math.min(at, logContent.length() - 1)) : -1;
+            float a = (line >= 0 && line < count) ? alphas[line] : 1f;
+            img.setAlpha(Math.round(a * 255f));
+        }
+        if (target != null) logText.invalidate();
+        else logText.setText(logContent);
     }
 
     /* colour of a range without counting the fade spans (question grey, otherwise white) */
@@ -975,6 +1056,9 @@ public class MainActivity extends Activity {
 
     /* streaming answer: replaces the trailing part with the rendered Markdown */
     private void renderStreamAnswer(String md) {
+        /* the same text can arrive twice (throttled partial + final flush) */
+        if (md == null || md.equals(lastStreamMd)) return;
+        lastStreamMd = md;
         if (streamStart < 0) streamStart = logContent.length();
         if (streamStart > logContent.length()) streamStart = logContent.length();
         logContent.delete(streamStart, logContent.length());
@@ -983,6 +1067,7 @@ public class MainActivity extends Activity {
     }
 
     private void clearStreamAnswer() {
+        lastStreamMd = null;
         if (streamStart < 0) return;
         if (streamStart > logContent.length()) streamStart = logContent.length();
         logContent.delete(streamStart, logContent.length());
@@ -991,6 +1076,7 @@ public class MainActivity extends Activity {
     }
 
     private void endStreamAnswer(String md) {
+        lastStreamMd = null;
         if (streamStart < 0) streamStart = logContent.length();
         if (streamStart > logContent.length()) streamStart = logContent.length();
         logContent.delete(streamStart, logContent.length());
@@ -1013,10 +1099,12 @@ public class MainActivity extends Activity {
         resetSpeech();
         setThinkingGL(1f);
         fetchLocation();
+        final int gen = ++requestGen;
         DeepSeekClient.ask(this, q, fromVoice, locationStr, new DeepSeekClient.Callback() {
             @Override
             public void onPartial(String text) {
                 runOnUiThread(() -> {
+                    if (gen != requestGen) return;
                     if (text == null || text.isEmpty()) {
                         clearStreamAnswer();
                         resetSpeech();
@@ -1030,6 +1118,7 @@ public class MainActivity extends Activity {
             @Override
             public void onResult(String text) {
                 runOnUiThread(() -> {
+                    if (gen != requestGen) return;
                     setThinkingGL(0f);
                     endStreamAnswer(text);
                     feedSpeech(text);
@@ -1039,12 +1128,16 @@ public class MainActivity extends Activity {
 
             @Override
             public void onToolCall(String name, String arguments) {
-                runOnUiThread(() -> appendToolCall(name, arguments));
+                runOnUiThread(() -> {
+                    if (gen != requestGen) return;
+                    appendToolCall(name, arguments);
+                });
             }
 
             @Override
             public void onError(String message) {
                 runOnUiThread(() -> {
+                    if (gen != requestGen) return;
                     setThinkingGL(0f);
                     clearStreamAnswer();
                     resetSpeech();
@@ -1104,7 +1197,7 @@ public class MainActivity extends Activity {
 
     private void speakSentence(String plain) {
         if (plain.isEmpty() || !ttsReady) return;
-        android.util.Log.i("MongoIA", "TTS: " + plain);
+        android.util.Log.i("MongoIA", "TTS: " + plain.length() + " chars");
         speechQueue.incrementAndGet();
         audioScope.start();
         setSpeakingGL(1f);
@@ -1446,9 +1539,27 @@ public class MainActivity extends Activity {
         });
     }
 
+    /**
+     * Called from the tools (delete_session): clears the chat on screen when the conversation
+     * that was deleted is the one being shown. The request in flight is not cancelled, so the
+     * answer that confirms the deletion still appears in the (now empty) log.
+     */
+    public static void selfClearLog() {
+        java.lang.ref.WeakReference<MainActivity> ref = current;
+        final MainActivity a = ref != null ? ref.get() : null;
+        if (a == null) return;
+        a.runOnUiThread(() -> {
+            a.logContent.clear();
+            a.streamStart = -1;
+            a.lastStreamMd = null;
+            a.refreshLog();
+        });
+    }
+
     @Override
     protected void onDestroy() {
         if (current != null && current.get() == this) current = null;
+        requestGen++;
         cancelPendingRecord();
         audioScope.stop();
         destroyRecognizer();
@@ -1567,8 +1678,14 @@ public class MainActivity extends Activity {
         }
     }
 
-    /* Back = new conversation: the session is reset and the chat log is cleared */
+    /*
+     * Back = new conversation: the session is reset and the chat log is cleared.
+     * onBackPressed() is deprecated since API 33 and the replacement (OnBackPressedDispatcher)
+     * lives in AndroidX, which this app does not use; the manifest sets
+     * android:enableOnBackInvokedCallback="false" so the platform keeps delivering Back here.
+     */
     @Override
+    @SuppressWarnings("deprecation")
     public void onBackPressed() {
         if (overlay != null) {
             closeOverlay();
@@ -1582,11 +1699,14 @@ public class MainActivity extends Activity {
 
     private void startNewSession() {
         android.util.Log.i("MongoIA", "new session");
+        /* drop the answer of any request still in flight (it belongs to the old conversation) */
+        requestGen++;
         DeepSeekClient.resetHistory();
         resetSpeech();
         cancelRecording();
         logContent.clear();
         streamStart = -1;
+        lastStreamMd = null;
         refreshLog();
     }
 

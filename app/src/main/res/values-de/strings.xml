@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">MongoIA</string>
+
+    <string name="accessibility_service_label">MongoIA</string>
+    <string name="accessibility_service_description">Erlaubt MongoIA, das Telefon zu steuern und zu untersuchen: globale Aktionen (Start, Zurück, Zuletzt verwendet, Benachrichtigungen), Lesen des Bildschirms und der Benachrichtigungen.</string>
+
+    <string name="input_hint">Frag MongoIA…</string>
+    <string name="send">Senden</string>
+    <string name="settings">Einstellungen</string>
+    <string name="settings_api_key">DeepSeek-API-Schlüssel</string>
+    <string name="settings_language">Sprache (Stimme &amp; Oberfläche)</string>
+    <string name="settings_max_tool_rounds">Maximale Tool-Aufrufe</string>
+    <string name="save">Speichern</string>
+    <string name="cancel">Abbrechen</string>
+    <string name="error_prefix">Fehler: </string>
+    <string name="speech_not_available">Spracherkennung ist auf diesem Gerät nicht verfügbar.</string>
+    <string name="mic_permission_denied">Mikrofonberechtigung verweigert.</string>
+    <string name="no_heard">Ich habe dich nicht gut verstanden.</string>
+    <string name="image_open_failed">Keine App kann dieses Bild öffnen.</string>
+    <string name="back">Zurück</string>
+    <string name="settings_protected_apps">Geschützte Apps</string>
+    <string name="settings_protected_apps_desc">MongoIA liest weder ihre Benachrichtigungen noch ihren Bildschirm, macht keine Screenshots und berührt sie nicht.</string>
+    <string name="settings_protect_all">Alle schützen</string>
+    <string name="settings_assistant_role">Als digitalen Assistenten festlegen</string>
+
+    <!-- chat lines describing the tool calls, in words a non-technical user understands -->
+    <string name="tc_open_app">%1$s öffnen</string>
+    <string name="tc_list_apps">Installierte Apps ansehen</string>
+    <string name="tc_list_apps_query">Apps suchen: %1$s</string>
+    <string name="tc_find_app">Suche die App «%1$s»</string>
+    <string name="tc_open_url">Link öffnen</string>
+    <string name="tc_dial">%1$s anrufen</string>
+    <string name="tc_sms">SMS an %1$s schreiben</string>
+    <string name="tc_navigate">Route nach %1$s</string>
+    <string name="tc_timer">Timer stellen (%1$s)</string>
+    <string name="tc_alarm">Wecker stellen auf %1$s</string>
+    <string name="tc_volume">Lautstärke auf %1$d%% ändern</string>
+    <string name="tc_brightness">Helligkeit auf %1$d%% ändern</string>
+    <string name="tc_flashlight_on">Taschenlampe einschalten</string>
+    <string name="tc_flashlight_off">Taschenlampe ausschalten</string>
+    <string name="tc_settings">Telefon-Einstellungen öffnen</string>
+    <string name="tc_media_play_pause">Musik abspielen oder pausieren</string>
+    <string name="tc_media_next">Nächster Titel</string>
+    <string name="tc_media_previous">Vorheriger Titel</string>
+    <string name="tc_media_stop">Musik stoppen</string>
+    <string name="tc_camera">Kamera öffnen</string>
+    <string name="tc_analyze_image">Ein Bild ansehen</string>
+    <string name="tc_device_status">Telefonstatus prüfen</string>
+    <string name="tc_access_status">Steuerberechtigungen prüfen</string>
+    <string name="tc_inspect_screen">Ansehen, was auf dem Bildschirm ist</string>
+    <string name="tc_tap_text">«%1$s» antippen</string>
+    <string name="tc_tap_screen">Bildschirm antippen</string>
+    <string name="tc_type_text">«%1$s» tippen</string>
+    <string name="tc_press_key">%1$s drücken</string>
+    <string name="tc_read_notifications">Benachrichtigungen lesen</string>
+    <string name="tc_clear_notifications">Benachrichtigungen löschen</string>
+    <string name="tc_app_background">App ausblenden</string>
+    <string name="tc_app_close">App schließen</string>
+    <string name="tc_web_search">Im Web suchen: %1$s</string>
+    <string name="tc_web_fetch">Eine Webseite lesen</string>
+    <string name="tc_show_image">Ein Bild anzeigen</string>
+    <string name="tc_list_sessions">Frühere Unterhaltungen ansehen</string>
+    <string name="tc_read_session">Eine frühere Unterhaltung öffnen</string>
+    <string name="tc_search_sessions">Frühere Unterhaltungen durchsuchen: %1$s</string>
+    <string name="tc_delete_session">Eine frühere Unterhaltung löschen</string>
+    <string name="tc_other">Etwas am Telefon tun</string>
+    <string name="tc_a11y_back">Zurückgehen</string>
+    <string name="tc_a11y_home">Zum Startbildschirm</string>
+    <string name="tc_a11y_recents">Zuletzt verwendete Apps öffnen</string>
+    <string name="tc_a11y_notifications">Benachrichtigungen öffnen</string>
+    <string name="tc_a11y_quick_settings">Schnelleinstellungen öffnen</string>
+    <string name="tc_a11y_lock">Bildschirm sperren</string>
+    <string name="tc_a11y_screenshot">Screenshot aufnehmen</string>
+    <string name="tc_a11y_power">Ein-/Aus-Menü öffnen</string>
+    <string name="tc_a11y_split">Bildschirm teilen</string>
+    <string name="tc_key_enter">Eingabe</string>
+    <string name="tc_key_search">Suchen</string>
+    <string name="tc_key_delete">Löschen</string>
+
+    <!-- digital assistant role -->
+    <string name="role_needs_android10">Android 10 oder neuer ist erforderlich, um der digitale Assistent zu sein.</string>
+    <string name="role_unavailable">Die Rolle des digitalen Assistenten ist auf diesem Gerät nicht verfügbar.</string>
+    <string name="role_already">MongoIA ist bereits der digitale Assistent.</string>
+    <string name="role_request_failed">Die Assistenten-Rolle konnte nicht angefragt werden: %1$s</string>
+</resources>

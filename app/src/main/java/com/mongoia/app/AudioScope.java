@@ -6,6 +6,10 @@ import android.media.audiofx.Visualizer;
  * Captures the audio being played (the assistant's voice) and computes its own FFT from
  * the 8-bit waveform, so the spectrum bands are clean floats instead of the saturated
  * byte FFT that Visualizer.getFft() returns.
+ *
+ * Waveform -> Hann window -> radix-2 FFT (1024 samples) -> BANDS = 40 voice-centred bands
+ * between 90 Hz and 11 kHz (the middle of the strip is ~450 Hz, where a voice carries most
+ * of its energy; logarithmic with exponent 1.5, so the bands are denser near the centre).
  */
 public final class AudioScope {
 
@@ -44,7 +48,7 @@ public final class AudioScope {
         }
     }
 
-    /* 8-bit waveform -> Hann window -> FFT -> 128 linear bands (100 Hz .. 11 kHz) */
+    /* 8-bit waveform -> Hann window -> FFT -> BANDS voice-centred bands (90 Hz .. 11 kHz) */
     private void spectrum(byte[] waveform, int rate) {
         if (waveform == null || waveform.length == 0 || rate <= 0) return;
         int n = Math.min(waveform.length, re.length);
@@ -73,13 +77,11 @@ public final class AudioScope {
         float fMin = 90f;
         float fMax = Math.min(11000f, nyq);
         /* the centre of the strip holds the frequency where a voice carries most of its
-           energy (fundamental + first formants, a few hundred Hz) */
+           energy (fundamental + first formants, a few hundred Hz); the edges are the
+           extremes (90 Hz on the left, 11 kHz on the right) */
         float fCentre = Math.min(450f, nyq * 0.5f);
         float peak = 0f;
         for (int b = 0; b < BANDS; b++) {
-            /* voice-centred layout: the bands in the middle of the strip are the
-               frequencies a voice uses most (around 1 kHz); the edges are the extremes
-               (90 Hz on the left, 11 kHz on the right) */
             float f0 = voiceFreq((float) b / BANDS, fCentre, fMin, fMax);
             float f1 = voiceFreq((float) (b + 1) / BANDS, fCentre, fMin, fMax);
             float lo = Math.min(f0, f1);

@@ -49,7 +49,7 @@ public final class DeviceAccess {
                     }
                 }
                 if (!systemSaysEnabled && am.isEnabled() == false) {
-                    /* accessibilitat desactivada globalment */
+                    /* accessibility switched off for the whole device */
                     return false;
                 }
             }

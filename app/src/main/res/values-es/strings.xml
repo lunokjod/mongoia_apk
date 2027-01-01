@@ -28,6 +28,7 @@
     <string name="tc_open_app">Abrir %1$s</string>
     <string name="tc_list_apps">Mirando las aplicaciones instaladas</string>
     <string name="tc_list_apps_query">Buscando aplicaciones: %1$s</string>
+    <string name="tc_find_app">Buscando la aplicación «%1$s»</string>
     <string name="tc_open_url">Abrir el enlace</string>
     <string name="tc_dial">Llamar al %1$s</string>
     <string name="tc_sms">Escribir un SMS al %1$s</string>
@@ -76,4 +77,10 @@
     <string name="tc_key_enter">Intro</string>
     <string name="tc_key_search">Buscar</string>
     <string name="tc_key_delete">Borrar</string>
+
+    <!-- digital assistant role -->
+    <string name="role_needs_android10">Se necesita Android 10 o superior para ser el asistente digital.</string>
+    <string name="role_unavailable">El rol de asistente digital no está disponible en este dispositivo.</string>
+    <string name="role_already">MongoIA ya es el asistente digital.</string>
+    <string name="role_request_failed">No se ha podido solicitar el rol de asistente: %1$s</string>
 </resources>

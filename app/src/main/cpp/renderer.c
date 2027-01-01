@@ -1,6 +1,9 @@
 #include <jni.h>
 #include <GLES2/gl2.h>
 #include <math.h>
+#include <string.h>
+#include <time.h>
+#include <pthread.h>
 #include <android/log.h>
 
 #define LOG_TAG "MongoIA"
@@ -9,11 +12,11 @@
 static int viewW = 1, viewH = 1;
 
 static float timeS = 0.0f;
+static double lastFrameAt = 0.0;
 static float level = 0.0f;       /* microphone level (0..1) */
 static float speaking = 0.0f;    /* 1 while the TTS is talking */
 static float smoothLevel = 0.0f;
 static float smoothSpeak = 0.0f;
-static float speakClock = 0.0f;
 static volatile float thinking = 0.0f;
 static float smoothThink = 0.0f;
 static volatile float listening = 0.0f;
@@ -22,18 +25,26 @@ static volatile float scrollPos = 0.0f;   /* 0 = top, 1 = bottom */
 static volatile float scrollSpan = 1.0f;  /* visible fraction (1 = nothing to scroll) */
 
 /* real spectrum: one 0..1 height per frequency band (fixed x positions, no scrolling),
-   uploaded as a NSIG x 1 texture */
-#define NSIG 40
-static float spec[NSIG];
-static float pendingSpec[NSIG];
+   uploaded as a NBANDS x 1 texture */
+#define NBANDS 40
+static float spec[NBANDS];
+static float pendingSpec[NBANDS];
 static volatile int pendingSpecNew = 0;
-static unsigned char sigBytes[NSIG];
+static unsigned char sigBytes[NBANDS];
 static GLuint sigTex = 0;
 static volatile float pendingLevel = 0.0f;
 static volatile int pendingNew = 0;
 static volatile int speakingActive = 0;
 
-static GLuint quadVbo = 0;
+/* the audio level/spectrum arrive from the Visualizer thread (AudioScope) while the GL
+   thread reads them: the pending buffers are guarded by this mutex */
+static pthread_mutex_t audioLock = PTHREAD_MUTEX_INITIALIZER;
+
+static double nowSeconds(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double) ts.tv_sec + (double) ts.tv_nsec / 1e9;
+}
 
 /* programs */
 static GLuint progWave = 0, progBlur = 0, progComp = 0;
@@ -303,19 +314,9 @@ static void initGL(void) {
     cRes = glGetUniformLocation(progComp, "uRes");
     cTime = glGetUniformLocation(progComp, "uTime");
 
-    static const GLfloat quad[] = {
-        -1.0f, -1.0f,
-         1.0f, -1.0f,
-        -1.0f,  1.0f,
-         1.0f,  1.0f
-    };
-    glGenBuffers(1, &quadVbo);
-    glBindBuffer(GL_ARRAY_BUFFER, quadVbo);
-    glBufferData(GL_ARRAY_BUFFER, sizeof(quad), quad, GL_STATIC_DRAW);
-
     glGenTextures(1, &sigTex);
     glBindTexture(GL_TEXTURE_2D, sigTex);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE, NSIG, 1, 0, GL_LUMINANCE, GL_UNSIGNED_BYTE, NULL);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE, NBANDS, 1, 0, GL_LUMINANCE, GL_UNSIGNED_BYTE, NULL);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -328,10 +329,18 @@ static void initGL(void) {
     LOGI("OpenGL initialized: %s", (const char *)glGetString(GL_VERSION));
 }
 
+/* one full-screen triangle strip, in client memory: GLES 2.0 does not need a VBO and this
+   avoids re-creating (and leaking) buffer objects whenever the EGL context is rebuilt */
+static const GLfloat quadData[] = {
+    -1.0f, -1.0f,
+     1.0f, -1.0f,
+    -1.0f,  1.0f,
+     1.0f,  1.0f
+};
+
 static void bindQuad(GLint pos) {
-    glBindBuffer(GL_ARRAY_BUFFER, quadVbo);
     glEnableVertexAttribArray(pos);
-    glVertexAttribPointer(pos, 2, GL_FLOAT, GL_FALSE, 0, 0);
+    glVertexAttribPointer(pos, 2, GL_FLOAT, GL_FALSE, 0, quadData);
 }
 
 static void unbindQuad(GLint pos) {
@@ -361,9 +370,11 @@ Java_com_mongoia_app_GLRenderer_nativeSetRecording(JNIEnv *env, jobject thiz, jf
     (void)env; (void)thiz;
     if (lv < 0.0f) lv = 0.0f;
     if (lv > 1.0f) lv = 1.0f;
+    pthread_mutex_lock(&audioLock);
     pendingLevel = lv;
     pendingNew = 1;
     level = lv;
+    pthread_mutex_unlock(&audioLock);
 }
 
 /* real spectrum from the FFT of the audio being played (AudioScope) */
@@ -373,16 +384,18 @@ Java_com_mongoia_app_GLRenderer_nativeSetSpectrum(JNIEnv *env, jobject thiz, jfl
     if (bands == NULL) return;
     jsize n = (*env)->GetArrayLength(env, bands);
     if (n <= 0) return;
-    jfloat tmp[NSIG];
-    jsize m = n < NSIG ? n : NSIG;
+    jfloat tmp[NBANDS];
+    jsize m = n < NBANDS ? n : NBANDS;
     (*env)->GetFloatArrayRegion(env, bands, 0, m, tmp);
-    for (jsize i = 0; i < NSIG; i++) {
+    pthread_mutex_lock(&audioLock);
+    for (jsize i = 0; i < NBANDS; i++) {
         float v = i < m ? tmp[i] : 0.0f;
         if (v < 0.0f) v = 0.0f;
         if (v > 1.0f) v = 1.0f;
         pendingSpec[i] = v;
     }
     pendingSpecNew = 1;
+    pthread_mutex_unlock(&audioLock);
 }
 
 JNIEXPORT void JNICALL
@@ -415,16 +428,16 @@ Java_com_mongoia_app_GLRenderer_nativeSetSpeaking(JNIEnv *env, jobject thiz, jfl
     speakingActive = lv > 0.0f ? 1 : 0;
 }
 
-/* the heights are smoothed (attack fast, release slow) and uploaded as an NSIG x 1 texture */
+/* the heights are smoothed (attack fast, release slow) and uploaded as an NBANDS x 1 texture */
 static void uploadSignal(void) {
-    for (int i = 0; i < NSIG; i++) {
+    for (int i = 0; i < NBANDS; i++) {
         int b = (int)(spec[i] * 255.0f + 0.5f);
         if (b < 0) b = 0;
         if (b > 255) b = 255;
         sigBytes[i] = (unsigned char)b;
     }
     glBindTexture(GL_TEXTURE_2D, sigTex);
-    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, NSIG, 1, GL_LUMINANCE, GL_UNSIGNED_BYTE, sigBytes);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, NBANDS, 1, GL_LUMINANCE, GL_UNSIGNED_BYTE, sigBytes);
 }
 
 static void blurPass(GLuint srcTex, GLuint dstFbo, int srcW, int srcH,
@@ -447,28 +460,47 @@ Java_com_mongoia_app_GLRenderer_nativeDraw(JNIEnv *env, jobject thiz) {
     (void)env; (void)thiz;
     if (progWave == 0 || sceneFbo == 0) return;
 
-    timeS += 0.016f;
+    /* real time between frames, so the animation runs at the same speed at any frame rate
+       (a stall is clamped instead of jumping) */
+    double now = nowSeconds();
+    float dt = lastFrameAt > 0.0 ? (float) (now - lastFrameAt) : 0.016f;
+    lastFrameAt = now;
+    if (dt < 0.0f) dt = 0.0f;
+    if (dt > 0.1f) dt = 0.1f;
+    timeS += dt;
 
-    smoothLevel += (level - smoothLevel) * (level > smoothLevel ? 0.45f : 0.06f);
+    /* consistent snapshot of what the audio threads wrote */
+    float inSpec[NBANDS];
+    float inLevel;
+    int haveSpec, haveNew;
+    pthread_mutex_lock(&audioLock);
+    memcpy(inSpec, pendingSpec, sizeof(inSpec));
+    inLevel = pendingLevel;
+    haveSpec = pendingSpecNew;
+    haveNew = pendingNew;
+    pendingSpecNew = 0;
+    pendingNew = 0;
+    float inMic = level;
+    pthread_mutex_unlock(&audioLock);
+
+    smoothLevel += (inMic - smoothLevel) * (inMic > smoothLevel ? 0.45f : 0.06f);
     smoothSpeak += (speaking - smoothSpeak) * (speaking > smoothSpeak ? 0.50f : 0.04f);
     smoothThink += (thinking - smoothThink) * (thinking > smoothThink ? 0.07f : 0.05f);
     smoothListen += (listening - smoothListen) * (listening > smoothListen ? 0.25f : 0.08f);
-    speakClock += 0.016f;
 
     /* spectrum: fast attack, slow release; the microphone only gives a level, so a
        synthetic (but fixed in x) spectrum is built from it, while the output audio
        brings the real FFT bands */
-    for (int i = 0; i < NSIG; i++) spec[i] *= 0.88f;
-    if (pendingSpecNew) {
-        for (int i = 0; i < NSIG; i++) {
-            if (pendingSpec[i] > spec[i]) spec[i] = pendingSpec[i];
+    for (int i = 0; i < NBANDS; i++) spec[i] *= 0.88f;
+    if (haveSpec) {
+        for (int i = 0; i < NBANDS; i++) {
+            if (inSpec[i] > spec[i]) spec[i] = inSpec[i];
         }
-        pendingSpecNew = 0;
-    } else if (pendingNew || speakingActive) {
-        float lv = pendingNew ? pendingLevel : 0.0f;
+    } else if (haveNew || speakingActive) {
+        float lv = haveNew ? inLevel : 0.0f;
         if (lv > 0.0f) {
-            for (int i = 0; i < NSIG; i++) {
-                float x = (float)i / (float)(NSIG - 1);
+            for (int i = 0; i < NBANDS; i++) {
+                float x = (float)i / (float)(NBANDS - 1);
                 /* same layout as the real spectrum: tallest in the centre (voice range),
                    low at the edges */
                 float dxc = (x - 0.5f) / 0.30f;
@@ -479,7 +511,6 @@ Java_com_mongoia_app_GLRenderer_nativeDraw(JNIEnv *env, jobject thiz) {
                 if (v > 1.0f) v = 1.0f;
                 if (v > spec[i]) spec[i] = v;
             }
-            pendingNew = 0;
         }
     }
     float talk = smoothSpeak;

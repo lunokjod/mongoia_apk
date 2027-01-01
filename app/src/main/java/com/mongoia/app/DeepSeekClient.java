@@ -6,56 +6,47 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
-import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
-import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Client de l'API de DeepSeek.
- *  - Chat:  POST https://api.deepseek.com/chat/completions  (model deepseek-flash)
- *  - TTS:   POST https://api.deepseek.com/v1/tools/tts      (veus stella / tide, wav o pcm)
- *  - ASR:   POST https://api.deepseek.com/v1/tools/asr      (multipart, WAV o Ogg Opus)
+ * Client for the DeepSeek API.
+ *  - Chat:   POST https://api.deepseek.com/chat/completions  (model deepseek-flash, SSE)
+ *  - Search: POST https://api.deepseek.com/v1/tools/search
+ *  - Fetch:  POST https://api.deepseek.com/v1/tools/fetch
+ * Speech (STT/TTS) uses the device services, not this API.
  * Docs: https://api-docs.deepseek.com
  */
 public final class DeepSeekClient {
 
     private static final String CHAT_ENDPOINT = "https://api.deepseek.com/chat/completions";
-    private static final String TTS_ENDPOINT = "https://api.deepseek.com/v1/tools/tts";
-    private static final String ASR_ENDPOINT = "https://api.deepseek.com/v1/tools/asr";
     private static final String SEARCH_ENDPOINT = "https://api.deepseek.com/v1/tools/search";
     private static final String FETCH_ENDPOINT = "https://api.deepseek.com/v1/tools/fetch";
     private static final String MODEL = "deepseek-flash";
 
-    private static final ExecutorService POOL = Executors.newSingleThreadExecutor();
+    /* one conversation at a time: the turns are serialized on a single thread */
+    private static final ExecutorService CHAT_POOL = Executors.newSingleThreadExecutor();
 
     public interface Callback {
         void onResult(String text);
         void onError(String message);
-        /** Text acumulat rebut fins ara en mode streaming. */
+        /** Text received so far while streaming. */
         default void onPartial(String text) {}
-        /** Crida a una eina feta pel model (nom i arguments JSON), abans d'executar-la. */
+        /** A tool call made by the model (name and JSON arguments), before it is executed. */
         default void onToolCall(String name, String arguments) {}
-    }
-
-    public interface AudioCallback {
-        void onAudio(File file);
-        void onError(String message);
     }
 
     private DeepSeekClient() {}
 
+    /* the key is only the one saved in Settings, encrypted with the Android Keystore */
     private static String apiKey(Context ctx) {
-        return ctx.getSharedPreferences("mongoia", Context.MODE_PRIVATE)
-                .getString("api_key", BuildConfig.DEEPSEEK_API_KEY);
+        return SecretStore.getApiKey(ctx);
     }
 
     static final String PREF_MAX_TOOL_ROUNDS = "max_tool_rounds";
@@ -75,14 +66,17 @@ public final class DeepSeekClient {
     }
 
     private static final String SYSTEM_PROMPT =
-            "You are a helpful assistant. ALWAYS answer in a single short sentence, in the language "
-            + "indicated below (the one chosen in the app Settings). "
+            "You are a helpful assistant. Always answer in the language indicated below (the one chosen "
+            + "in the app Settings) and keep it short: a sentence or two, or a few short lines when that "
+            + "is clearer. Do not extend yourself. "
             + "Every user message is preceded by a 'latest_reminder' entry with the date, weekday, location, "
             + "platform and language, and carries an origin tag: if it is 'audio (transcribed voice)' the user is speaking to you "
-            + "and your answer will be read aloud (make it natural to listen to); if it is 'text typed in the box' "
-            + "the user is writing (you may use text formatting). "
+            + "and your answer will be read aloud, so write plain speech (no lists, no symbols, no Markdown); if it is "
+            + "'text typed in the box' the user is writing and you may use Markdown (short lists, bold, code, links) as long as "
+            + "it stays brief. "
             + "You can control the user's phone with tools. At first you only have search_tool, which searches the "
-            + "phone tool catalog (open apps and URLs, list installed apps, dial, SMS, maps, "
+            + "phone tool catalog (open apps and URLs, list installed apps, find an app from an "
+            + "approximate or misspelled name, dial, SMS, maps, "
             + "alarms, timers, volume, brightness, flashlight, settings, media, camera, device "
             + "status, and with accessibility: global actions like back/home/recents/notifications, "
             + "inspect the screen, tap by text, type text into fields (type_text), press enter, "
@@ -91,7 +85,11 @@ public final class DeepSeekClient {
             + "screenshot/photo; tapping it opens the file). When the user "
             + "asks you to do something on the phone, call search_tool first with a short query; the tools "
             + "returned will be available and you can call them on the next step. Do not invent tools that were not "
-            + "returned. If a tool returns that an option is DISABLED (accessibility, notification "
+            + "returned. If a tool call fails, do not repeat the same action over and over nor take "
+            + "screenshots in a loop: after one retry, stop and tell the user what could not be done "
+            + "and why. If the name of an app is not found (the user may have said it wrong or the voice "
+            + "transcription may have misspelled it), call find_app with that name to get the closest "
+            + "installed apps and then open_app with the exact name it returns. If a tool returns that an option is DISABLED (accessibility, notification "
             + "access, permissions), explain to the user which option it is, what it is for and how to enable it. "
             + "If the user asks which options or permissions you have enabled, use get_accessibility_status "
             + "(first via search_tool). After running the tools, briefly confirm the result. "
@@ -176,11 +174,6 @@ public final class DeepSeekClient {
         return date + "," + weekday + "," + loc + ",App," + REMINDER_LANGS[li];
     }
 
-    private static String voiceId(Context ctx) {
-        return ctx.getSharedPreferences("mongoia", Context.MODE_PRIVATE)
-                .getString("voice_id", "stella");
-    }
-
     /* ------------------------------ CHAT ------------------------------ */
 
     public static void ask(final Context ctx, final String prompt, final Callback cb) {
@@ -195,11 +188,20 @@ public final class DeepSeekClient {
                            final String location, final Callback cb) {
         final String key = apiKey(ctx);
         final Context appCtx = ctx.getApplicationContext();
-        POOL.execute(() -> {
+        CHAT_POOL.execute(() -> {
             try {
                 if (key == null || key.isEmpty()) {
                     cb.onError("DeepSeek API key is missing");
                     return;
+                }
+
+                /* conversation history (context accumulated in this session) */
+                Sessions.Session session = Sessions.active();
+                JSONArray history = new JSONArray();
+                synchronized (session) {
+                    for (int i = 0; i < session.messages.length(); i++) {
+                        history.put(session.messages.getJSONObject(i));
+                    }
                 }
 
                 JSONArray messages = new JSONArray();
@@ -207,14 +209,9 @@ public final class DeepSeekClient {
                 sys.put("role", "system");
                 sys.put("content", SYSTEM_PROMPT + languageRule(appCtx));
                 messages.put(sys);
-
-                /* conversation history (context accumulated in this session) */
-                Sessions.Session session = Sessions.active();
-                synchronized (session) {
-                    for (int i = 0; i < session.messages.length(); i++) {
-                        messages.put(session.messages.getJSONObject(i));
-                    }
-                }
+                JSONArray window = historyWindow(history);
+                for (int i = 0; i < window.length(); i++) messages.put(window.getJSONObject(i));
+                int turnStart = messages.length();
 
                 String now = new java.text.SimpleDateFormat("HH:mm",
                         java.util.Locale.getDefault()).format(new java.util.Date());
@@ -249,9 +246,12 @@ public final class DeepSeekClient {
                 }
                 ChatOutcome outcome = runToolLoop(key, appCtx, messages, wantTitle, cb);
 
-                /* save the whole turn (question, tool calls and answer) into the session */
+                /* save the whole turn (question, tool calls and answer) into the session; the
+                   history it went with may have been trimmed for the request, so the full one
+                   that is on disk is kept */
                 JSONArray next = new JSONArray();
-                for (int i = 1; i < messages.length(); i++) next.put(messages.get(i));
+                for (int i = 0; i < history.length(); i++) next.put(history.getJSONObject(i));
+                for (int i = turnStart; i < messages.length(); i++) next.put(messages.get(i));
                 Sessions.commit(appCtx, session, next, prompt, outcome.title);
                 /* read_session switches the conversation to the session it has read */
                 Sessions.applyPendingResume(appCtx);
@@ -261,6 +261,50 @@ public final class DeepSeekClient {
                 cb.onError(e.getClass().getSimpleName() + ": " + e.getMessage());
             }
         });
+    }
+
+    /* characters of history sent to the model on every request (the oldest turns are dropped) */
+    private static final int HISTORY_MAX_CHARS = 24000;
+
+    /*
+     * History as it is sent to the API: only the newest latest_reminder travels (the old ones
+     * carry dates and places that are no longer true) and the oldest turns are dropped once
+     * the budget is exceeded. Cutting always resumes at a 'user' message, so an assistant
+     * message with tool_calls never travels without its tool results.
+     */
+    private static JSONArray historyWindow(JSONArray history) {
+        JSONArray clean = new JSONArray();
+        for (int i = 0; i < history.length(); i++) {
+            JSONObject m = history.optJSONObject(i);
+            if (m == null) continue;
+            if ("latest_reminder".equals(m.optString("role"))) continue;
+            clean.put(m);
+        }
+        int total = 0;
+        for (int i = 0; i < clean.length(); i++) total += messageChars(clean.optJSONObject(i));
+        int start = 0;
+        while (start < clean.length() && total > HISTORY_MAX_CHARS) {
+            total -= messageChars(clean.optJSONObject(start));
+            start++;
+        }
+        while (start < clean.length()
+                && !"user".equals(clean.optJSONObject(start).optString("role"))) {
+            start++;
+        }
+        JSONArray out = new JSONArray();
+        for (int i = start; i < clean.length(); i++) {
+            JSONObject m = clean.optJSONObject(i);
+            if (m != null) out.put(m);
+        }
+        return out;
+    }
+
+    private static int messageChars(JSONObject m) {
+        if (m == null) return 0;
+        int n = m.optString("content", "").length();
+        JSONArray calls = m.optJSONArray("tool_calls");
+        if (calls != null) n += calls.toString().length();
+        return n + 20;
     }
 
     /**
@@ -327,8 +371,10 @@ public final class DeepSeekClient {
                 repeats = call.equals(lastCall) && result.equals(lastResult) ? repeats + 1 : 0;
                 lastCall = call;
                 lastResult = result;
-                android.util.Log.i("MongoIA", "tool " + name + "(" + args + ") -> "
-                        + (result.length() > 200 ? result.substring(0, 200) : result));
+                /* only shapes go to logcat: the arguments and the result carry the user's
+                   screen, notifications and searches */
+                android.util.Log.i("MongoIA", "tool " + name + " args=" + args.length()
+                        + " chars -> " + result.length() + " chars");
                 if (repeats >= REPEAT_LIMIT) {
                     throw new Exception("The assistant keeps calling " + name
                             + " with the same arguments and result (" + (repeats + 1) + " times)");
@@ -357,27 +403,23 @@ public final class DeepSeekClient {
         JSONArray toolCalls = new JSONArray();
     }
 
+    /* Partial updates are throttled: each one carries the whole accumulated text, so
+       forwarding every SSE delta would be quadratic in the length of the answer and would
+       re-render the chat on every chunk. */
+    private static final long PARTIAL_INTERVAL_MS = 60;
+
     /** One chat round with stream: true (SSE). Accumulates content, reasoning and tool calls. */
     private static RoundResult streamRound(String endpoint, String key, JSONObject body, Callback cb)
             throws Exception {
         StringBuilder content = new StringBuilder();
         StringBuilder reasoning = new StringBuilder();
         String title = "";
+        long lastPartialAt = 0;
+        int lastPartialLen = 0;
         java.util.Map<Integer, ToolCallAcc> accs = new java.util.TreeMap<>();
         HttpURLConnection conn = null;
         try {
-            byte[] payload = body.toString().getBytes(StandardCharsets.UTF_8);
-            conn = (HttpURLConnection) new URL(endpoint).openConnection();
-            conn.setRequestMethod("POST");
-            conn.setRequestProperty("Content-Type", "application/json");
-            conn.setRequestProperty("Accept", "text/event-stream");
-            conn.setRequestProperty("Authorization", "Bearer " + key);
-            conn.setConnectTimeout(15000);
-            conn.setReadTimeout(120000);
-            conn.setDoOutput(true);
-            try (OutputStream os = conn.getOutputStream()) {
-                os.write(payload);
-            }
+            conn = postJson(endpoint, key, body, "text/event-stream", 120000);
 
             int code = conn.getResponseCode();
             if (code < 200 || code >= 300) {
@@ -407,7 +449,12 @@ public final class DeepSeekClient {
                     String c = delta.optString("content", "");
                     if (!c.isEmpty() && !"null".equals(c)) {
                         content.append(c);
-                        cb.onPartial(content.toString());
+                        long now = System.currentTimeMillis();
+                        if (now - lastPartialAt >= PARTIAL_INTERVAL_MS) {
+                            lastPartialAt = now;
+                            lastPartialLen = content.length();
+                            cb.onPartial(content.toString());
+                        }
                     }
                     String rc = delta.optString("reasoning_content", "");
                     if (!rc.isEmpty() && !"null".equals(rc)) reasoning.append(rc);
@@ -449,6 +496,9 @@ public final class DeepSeekClient {
             if (conn != null) conn.disconnect();
         }
 
+        /* the tail of the answer that the throttle left unsent */
+        if (content.length() > lastPartialLen) cb.onPartial(content.toString());
+
         RoundResult r = new RoundResult();
         r.content = content.toString();
         r.reasoning = reasoning.toString();
@@ -464,6 +514,47 @@ public final class DeepSeekClient {
             r.toolCalls.put(tc);
         }
         return r;
+    }
+
+    /*
+     * POSTs the JSON body to the API and returns the open connection (the caller reads the
+     * response and disconnects). accept is the Accept header, null when not needed.
+     */
+    private static HttpURLConnection postJson(String endpoint, String key, JSONObject body,
+                                              String accept, int readTimeoutMs) throws Exception {
+        HttpURLConnection conn = (HttpURLConnection) new URL(endpoint).openConnection();
+        conn.setRequestMethod("POST");
+        conn.setRequestProperty("Content-Type", "application/json");
+        if (accept != null) conn.setRequestProperty("Accept", accept);
+        conn.setRequestProperty("Authorization", "Bearer " + key);
+        conn.setConnectTimeout(15000);
+        conn.setReadTimeout(readTimeoutMs);
+        conn.setDoOutput(true);
+        try (OutputStream os = conn.getOutputStream()) {
+            os.write(body.toString().getBytes(StandardCharsets.UTF_8));
+        }
+        return conn;
+    }
+
+    /* POST + whole response as text; a non-2xx status is thrown with the error body */
+    private static String postForText(String endpoint, String key, JSONObject body, int readTimeoutMs)
+            throws Exception {
+        HttpURLConnection conn = null;
+        try {
+            conn = postJson(endpoint, key, body, null, readTimeoutMs);
+            return readResponse(conn);
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    /* the body of a 2xx response as text, or an exception carrying the error body */
+    private static String readResponse(HttpURLConnection conn) throws Exception {
+        int code = conn.getResponseCode();
+        String resp = readAll(code >= 200 && code < 300
+                ? conn.getInputStream() : conn.getErrorStream());
+        if (code < 200 || code >= 300) throw new Exception("HTTP " + code + ": " + resp);
+        return resp;
     }
 
     /* ------------------------- WEB SEARCH / FETCH ------------------------- */
@@ -489,64 +580,43 @@ public final class DeepSeekClient {
             body.put("ori_question", oriQuestion.trim());
         }
 
-        HttpURLConnection conn = null;
-        try {
-            byte[] payload = body.toString().getBytes(StandardCharsets.UTF_8);
-            conn = (HttpURLConnection) new URL(SEARCH_ENDPOINT).openConnection();
-            conn.setRequestMethod("POST");
-            conn.setRequestProperty("Content-Type", "application/json");
-            conn.setRequestProperty("Authorization", "Bearer " + key);
-            conn.setConnectTimeout(15000);
-            conn.setReadTimeout(60000);
-            conn.setDoOutput(true);
-            try (OutputStream os = conn.getOutputStream()) {
-                os.write(payload);
+        String resp = postForText(SEARCH_ENDPOINT, key, body, 60000);
+        JSONArray results = new JSONObject(resp).optJSONArray("results");
+        if (results == null || results.length() == 0) return "No results for '" + query + "'.";
+
+        StringBuilder sb = new StringBuilder();
+        sb.append(results.length()).append(" result(s) for \"").append(query).append("\":\n");
+        for (int i = 0; i < results.length(); i++) {
+            JSONObject r = results.optJSONObject(i);
+            if (r == null) continue;
+            sb.append(i + 1).append(". ").append(r.optString("title", "(no title)")).append('\n');
+            sb.append("   ").append(r.optString("url", "")).append('\n');
+            String site = str(r, "site_name");
+            String date = str(r, "date");
+            if (!site.isEmpty() || !date.isEmpty()) {
+                sb.append("   ");
+                if (!site.isEmpty()) sb.append("site: ").append(site);
+                if (!site.isEmpty() && !date.isEmpty()) sb.append(" | ");
+                if (!date.isEmpty()) sb.append("date: ").append(cut(date, 10));
+                sb.append('\n');
             }
-            int code = conn.getResponseCode();
-            String resp = readAll(code >= 200 && code < 300
-                    ? conn.getInputStream() : conn.getErrorStream());
-            if (code < 200 || code >= 300) throw new Exception("HTTP " + code + ": " + resp);
-
-            JSONArray results = new JSONObject(resp).optJSONArray("results");
-            if (results == null || results.length() == 0) return "No results for '" + query + "'.";
-
-            StringBuilder sb = new StringBuilder();
-            sb.append(results.length()).append(" result(s) for \"").append(query).append("\":\n");
-            for (int i = 0; i < results.length(); i++) {
-                JSONObject r = results.optJSONObject(i);
-                if (r == null) continue;
-                sb.append(i + 1).append(". ").append(r.optString("title", "(no title)")).append('\n');
-                sb.append("   ").append(r.optString("url", "")).append('\n');
-                String site = r.optString("site_name", "");
-                String date = r.optString("date", "");
-                if (!"null".equals(site) && !site.isEmpty()) sb.append("   site: ").append(site);
-                if (!"null".equals(date) && !date.isEmpty()) {
-                    if (!"null".equals(site) && !site.isEmpty()) sb.append(" | ");
-                    sb.append("date: ").append(cut(date, 10));
-                }
-                if ((!"null".equals(site) && !site.isEmpty()) || (!"null".equals(date) && !date.isEmpty())) {
-                    sb.append('\n');
-                }
-                String summary = r.optString("summary", "");
-                if (!"null".equals(summary) && !summary.isEmpty()) {
-                    sb.append("   ").append(cut(summary.trim(), 600)).append('\n');
-                } else {
-                    String snippet = r.optString("snippet", "");
-                    if (!"null".equals(snippet) && !snippet.isEmpty()) {
-                        sb.append("   ").append(cut(snippet.trim(), 300)).append('\n');
-                    }
-                }
-                if (needContent) {
-                    String content = r.optString("content", "");
-                    if (!"null".equals(content) && !content.isEmpty()) {
-                        sb.append("   content: ").append(cut(content.trim(), 1200)).append('\n');
-                    }
+            String summary = str(r, "summary");
+            if (!summary.isEmpty()) {
+                sb.append("   ").append(cut(summary.trim(), 600)).append('\n');
+            } else {
+                String snippet = str(r, "snippet");
+                if (!snippet.isEmpty()) {
+                    sb.append("   ").append(cut(snippet.trim(), 300)).append('\n');
                 }
             }
-            return sb.toString().trim();
-        } finally {
-            if (conn != null) conn.disconnect();
+            if (needContent) {
+                String content = str(r, "content");
+                if (!content.isEmpty()) {
+                    sb.append("   content: ").append(cut(content.trim(), 1200)).append('\n');
+                }
+            }
         }
+        return sb.toString().trim();
     }
 
     /** DeepSeek Fetch API (https://api-docs.deepseek.com/guides/fetch/): title + Markdown. */
@@ -558,34 +628,21 @@ public final class DeepSeekClient {
         JSONObject body = new JSONObject();
         body.put("url", url.trim());
 
-        HttpURLConnection conn = null;
-        try {
-            byte[] payload = body.toString().getBytes(StandardCharsets.UTF_8);
-            conn = (HttpURLConnection) new URL(FETCH_ENDPOINT).openConnection();
-            conn.setRequestMethod("POST");
-            conn.setRequestProperty("Content-Type", "application/json");
-            conn.setRequestProperty("Authorization", "Bearer " + key);
-            conn.setConnectTimeout(15000);
-            conn.setReadTimeout(90000);
-            conn.setDoOutput(true);
-            try (OutputStream os = conn.getOutputStream()) {
-                os.write(payload);
-            }
-            int code = conn.getResponseCode();
-            String resp = readAll(code >= 200 && code < 300
-                    ? conn.getInputStream() : conn.getErrorStream());
-            if (code < 200 || code >= 300) throw new Exception("HTTP " + code + ": " + resp);
+        String resp = postForText(FETCH_ENDPOINT, key, body, 90000);
+        JSONObject json = new JSONObject(resp);
+        String title = str(json, "title");
+        String content = str(json, "content");
+        StringBuilder sb = new StringBuilder();
+        if (!title.isEmpty()) sb.append("# ").append(title).append("\n\n");
+        sb.append(cut(content.trim(), 12000));
+        return sb.toString().trim();
+    }
 
-            JSONObject json = new JSONObject(resp);
-            String title = json.optString("title", "");
-            String content = json.optString("content", "");
-            StringBuilder sb = new StringBuilder();
-            if (!title.isEmpty() && !"null".equals(title)) sb.append("# ").append(title).append("\n\n");
-            sb.append(cut(content == null || "null".equals(content) ? "" : content.trim(), 12000));
-            return sb.toString().trim();
-        } finally {
-            if (conn != null) conn.disconnect();
-        }
+    /* some fields of the search API come as the string "null" (JSONObject.optString also turns a
+       JSON null into "null"), so both are read as an empty string here */
+    private static String str(JSONObject o, String key) {
+        String v = o.optString(key, "");
+        return "null".equals(v) ? "" : v;
     }
 
     private static String cut(String s, int max) {
@@ -631,192 +688,12 @@ public final class DeepSeekClient {
         body.put("stream", false);
         body.put("thinking", new JSONObject().put("type", "disabled"));
 
-        HttpURLConnection conn = null;
-        try {
-            byte[] payload = body.toString().getBytes(StandardCharsets.UTF_8);
-            conn = (HttpURLConnection) new URL(CHAT_ENDPOINT).openConnection();
-            conn.setRequestMethod("POST");
-            conn.setRequestProperty("Content-Type", "application/json");
-            conn.setRequestProperty("Authorization", "Bearer " + key);
-            conn.setConnectTimeout(15000);
-            conn.setReadTimeout(120000);
-            conn.setDoOutput(true);
-            try (OutputStream os = conn.getOutputStream()) {
-                os.write(payload);
-            }
-            int code = conn.getResponseCode();
-            String resp = readAll(code >= 200 && code < 300
-                    ? conn.getInputStream() : conn.getErrorStream());
-            if (code < 200 || code >= 300) throw new Exception("HTTP " + code + ": " + resp);
-            JSONObject json = new JSONObject(resp);
-            JSONArray choices = json.optJSONArray("choices");
-            if (choices == null || choices.length() == 0) throw new Exception("Resposta buida");
-            JSONObject msg = choices.getJSONObject(0).optJSONObject("message");
-            return msg != null ? msg.optString("content", "") : "";
-        } finally {
-            if (conn != null) conn.disconnect();
-        }
-    }
-
-    /* ------------------------------- TTS ------------------------------ */
-
-    public static void speak(final Context ctx, final String text, final AudioCallback cb) {
-        final String key = apiKey(ctx);
-        final String voice = voiceId(ctx);
-        POOL.execute(() -> {
-            HttpURLConnection conn = null;
-            try {
-                if (key == null || key.isEmpty()) {
-                    cb.onError("DeepSeek API key is missing");
-                    return;
-                }
-                JSONObject body = new JSONObject();
-                body.put("text", text);
-                body.put("voice_id", voice);
-                body.put("format", "pcm");
-                body.put("filter_markdown", true);
-
-                byte[] payload = body.toString().getBytes(StandardCharsets.UTF_8);
-
-                conn = (HttpURLConnection) new URL(TTS_ENDPOINT).openConnection();
-                conn.setRequestMethod("POST");
-                conn.setRequestProperty("Content-Type", "application/json");
-                conn.setRequestProperty("Authorization", "Bearer " + key);
-                conn.setConnectTimeout(15000);
-                conn.setReadTimeout(120000);
-                conn.setDoOutput(true);
-                try (OutputStream os = conn.getOutputStream()) {
-                    os.write(payload);
-                }
-
-                int code = conn.getResponseCode();
-                if (code < 200 || code >= 300) {
-                    cb.onError("HTTP " + code + ": " + readAll(conn.getErrorStream()));
-                    return;
-                }
-
-                String ctype = conn.getContentType();
-                File out = new File(ctx.getCacheDir(), "tts_" + System.currentTimeMillis() + ".pcm");
-                try (InputStream is = conn.getInputStream();
-                     FileOutputStream fos = new FileOutputStream(out)) {
-                    byte[] buf = new byte[8192];
-                    int n;
-                    while ((n = is.read(buf)) > 0) fos.write(buf, 0, n);
-                }
-                if (out.length() < 100) {
-                    cb.onError("Empty audio (content-type: " + ctype + ")");
-                    return;
-                }
-                /* The TTS returns 16-bit mono 24 kHz PCM. We wrap it in a WAV with a
-                   hand-written header so MediaPlayer can play it. */
-                File wav = new File(ctx.getCacheDir(), "tts_" + System.currentTimeMillis() + ".wav");
-                byte[] pcm = new byte[(int) out.length()];
-                try (FileInputStream fis = new FileInputStream(out)) {
-                    int off = 0, r;
-                    while (off < pcm.length && (r = fis.read(pcm, off, pcm.length - off)) > 0) off += r;
-                }
-                /* if the server returned a complete WAV, use it as is */
-                if (pcm.length > 44 && pcm[0] == 'R' && pcm[1] == 'I' && pcm[2] == 'F' && pcm[3] == 'F') {
-                    wav = out;
-                } else {
-                    writeWav(wav, pcm, 24000, 1, 16);
-                }
-                out.delete();
-                cb.onAudio(wav);
-            } catch (Exception e) {
-                cb.onError(e.getClass().getSimpleName() + ": " + e.getMessage());
-            } finally {
-                if (conn != null) conn.disconnect();
-            }
-        });
-    }
-
-    /* ------------------------------- ASR ------------------------------ */
-
-    public static void transcribe(final Context ctx, final File audio, final Callback cb) {
-        final String key = apiKey(ctx);
-        POOL.execute(() -> {
-            HttpURLConnection conn = null;
-            try {
-                if (key == null || key.isEmpty()) {
-                    cb.onError("DeepSeek API key is missing");
-                    return;
-                }
-                String boundary = "----mongoia" + UUID.randomUUID().toString().replace("-", "");
-                String filename = audio.getName();
-                String mime = filename.endsWith(".ogg") ? "audio/ogg" : "audio/wav";
-
-                conn = (HttpURLConnection) new URL(ASR_ENDPOINT).openConnection();
-                conn.setRequestMethod("POST");
-                conn.setRequestProperty("Authorization", "Bearer " + key);
-                conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
-                conn.setConnectTimeout(15000);
-                conn.setReadTimeout(180000);
-                conn.setDoOutput(true);
-                conn.setChunkedStreamingMode(8192);
-
-                try (OutputStream os = conn.getOutputStream()) {
-                    os.write(("--" + boundary + "\r\n").getBytes(StandardCharsets.UTF_8));
-                    os.write(("Content-Disposition: form-data; name=\"file\"; filename=\""
-                            + filename + "\"\r\n").getBytes(StandardCharsets.UTF_8));
-                    os.write(("Content-Type: " + mime + "\r\n\r\n").getBytes(StandardCharsets.UTF_8));
-                    try (FileInputStream fis = new FileInputStream(audio)) {
-                        byte[] buf = new byte[8192];
-                        int n;
-                        while ((n = fis.read(buf)) > 0) os.write(buf, 0, n);
-                    }
-                    os.write(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
-                }
-
-                int code = conn.getResponseCode();
-                String resp = readAll(code >= 200 && code < 300
-                        ? conn.getInputStream() : conn.getErrorStream());
-
-                if (code < 200 || code >= 300) {
-                    cb.onError("HTTP " + code + ": " + resp);
-                    return;
-                }
-                JSONObject json = new JSONObject(resp);
-                cb.onResult(json.optString("text", ""));
-            } catch (Exception e) {
-                cb.onError(e.getClass().getSimpleName() + ": " + e.getMessage());
-            } finally {
-                if (conn != null) conn.disconnect();
-            }
-        });
-    }
-
-    /** Writes a 16-bit PCM WAV file with a RIFF header. */
-    private static void writeWav(File file, byte[] pcm, int sampleRate, int channels, int bits)
-            throws Exception {
-        int byteRate = sampleRate * channels * bits / 8;
-        int blockAlign = channels * bits / 8;
-        int dataLen = pcm.length;
-        try (FileOutputStream fos = new FileOutputStream(file)) {
-            fos.write("RIFF".getBytes(StandardCharsets.US_ASCII));
-            fos.write(intLe(36 + dataLen));
-            fos.write("WAVE".getBytes(StandardCharsets.US_ASCII));
-            fos.write("fmt ".getBytes(StandardCharsets.US_ASCII));
-            fos.write(intLe(16));
-            fos.write(shortLe((short) 1));
-            fos.write(shortLe((short) channels));
-            fos.write(intLe(sampleRate));
-            fos.write(intLe(byteRate));
-            fos.write(shortLe((short) blockAlign));
-            fos.write(shortLe((short) bits));
-            fos.write("data".getBytes(StandardCharsets.US_ASCII));
-            fos.write(intLe(dataLen));
-            fos.write(pcm);
-        }
-    }
-
-    private static byte[] intLe(int v) {
-        return new byte[]{(byte) (v & 0xFF), (byte) ((v >> 8) & 0xFF),
-                (byte) ((v >> 16) & 0xFF), (byte) ((v >> 24) & 0xFF)};
-    }
-
-    private static byte[] shortLe(short v) {
-        return new byte[]{(byte) (v & 0xFF), (byte) ((v >> 8) & 0xFF)};
+        String resp = postForText(CHAT_ENDPOINT, key, body, 120000);
+        JSONObject json = new JSONObject(resp);
+        JSONArray choices = json.optJSONArray("choices");
+        if (choices == null || choices.length() == 0) throw new Exception("Empty response from the model");
+        JSONObject msg = choices.getJSONObject(0).optJSONObject("message");
+        return msg != null ? msg.optString("content", "") : "";
     }
 
     private static String readAll(InputStream is) throws Exception {

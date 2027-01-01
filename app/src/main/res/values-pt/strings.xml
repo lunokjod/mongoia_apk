@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">MongoIA</string>
+
+    <string name="accessibility_service_label">MongoIA</string>
+    <string name="accessibility_service_description">Permite ao MongoIA controlar e inspecionar o telemóvel: ações globais (início, retroceder, recentes, notificações), leitura do ecrã e das notificações.</string>
+
+    <string name="input_hint">Pergunte ao MongoIA…</string>
+    <string name="send">Enviar</string>
+    <string name="settings">Definições</string>
+    <string name="settings_api_key">Chave API do DeepSeek</string>
+    <string name="settings_language">Idioma (voz e interface)</string>
+    <string name="settings_max_tool_rounds">Máximo de chamadas a tools</string>
+    <string name="save">Guardar</string>
+    <string name="cancel">Cancelar</string>
+    <string name="error_prefix">Erro: </string>
+    <string name="speech_not_available">O reconhecimento de voz não está disponível neste dispositivo.</string>
+    <string name="mic_permission_denied">Permissão do microfone negada.</string>
+    <string name="no_heard">Não o ouvi bem.</string>
+    <string name="image_open_failed">Nenhuma aplicação consegue abrir esta imagem.</string>
+    <string name="back">Voltar</string>
+    <string name="settings_protected_apps">Aplicações protegidas</string>
+    <string name="settings_protected_apps_desc">O MongoIA não lerá as suas notificações nem o ecrã, não fará capturas de ecrã e não lhes tocará.</string>
+    <string name="settings_protect_all">Proteger tudo</string>
+    <string name="settings_assistant_role">Definir como assistente digital</string>
+
+    <!-- chat lines describing the tool calls, in words a non-technical user understands -->
+    <string name="tc_open_app">Abrir %1$s</string>
+    <string name="tc_list_apps">A ver as aplicações instaladas</string>
+    <string name="tc_list_apps_query">Procurar aplicações: %1$s</string>
+    <string name="tc_find_app">A procurar a aplicação «%1$s»</string>
+    <string name="tc_open_url">Abrir a ligação</string>
+    <string name="tc_dial">A ligar para %1$s</string>
+    <string name="tc_sms">A escrever um SMS para %1$s</string>
+    <string name="tc_navigate">A ir para %1$s</string>
+    <string name="tc_timer">A definir um temporizador (%1$s)</string>
+    <string name="tc_alarm">A definir um alarme às %1$s</string>
+    <string name="tc_volume">A mudar o volume para %1$d%%</string>
+    <string name="tc_brightness">A mudar o brilho para %1$d%%</string>
+    <string name="tc_flashlight_on">A ligar a lanterna</string>
+    <string name="tc_flashlight_off">A desligar a lanterna</string>
+    <string name="tc_settings">A abrir as definições do telemóvel</string>
+    <string name="tc_media_play_pause">A reproduzir ou a pausar a música</string>
+    <string name="tc_media_next">Canção seguinte</string>
+    <string name="tc_media_previous">Canção anterior</string>
+    <string name="tc_media_stop">A parar a música</string>
+    <string name="tc_camera">A abrir a câmara</string>
+    <string name="tc_analyze_image">A olhar para uma imagem</string>
+    <string name="tc_device_status">A verificar o estado do telemóvel</string>
+    <string name="tc_access_status">A verificar as permissões de controlo</string>
+    <string name="tc_inspect_screen">A ver o que está no ecrã</string>
+    <string name="tc_tap_text">A tocar em «%1$s»</string>
+    <string name="tc_tap_screen">A tocar no ecrã</string>
+    <string name="tc_type_text">A escrever «%1$s»</string>
+    <string name="tc_press_key">A premir %1$s</string>
+    <string name="tc_read_notifications">A ler as notificações</string>
+    <string name="tc_clear_notifications">A limpar as notificações</string>
+    <string name="tc_app_background">A ocultar a aplicação</string>
+    <string name="tc_app_close">A fechar a aplicação</string>
+    <string name="tc_web_search">A procurar na Internet: %1$s</string>
+    <string name="tc_web_fetch">A ler uma página web</string>
+    <string name="tc_show_image">A mostrar uma imagem</string>
+    <string name="tc_list_sessions">A ver as conversas anteriores</string>
+    <string name="tc_read_session">A abrir uma conversa anterior</string>
+    <string name="tc_search_sessions">A procurar nas conversas anteriores: %1$s</string>
+    <string name="tc_delete_session">A eliminar uma conversa anterior</string>
+    <string name="tc_other">A fazer uma ação no telemóvel</string>
+    <string name="tc_a11y_back">A retroceder</string>
+    <string name="tc_a11y_home">A ir para o início</string>
+    <string name="tc_a11y_recents">A abrir as aplicações recentes</string>
+    <string name="tc_a11y_notifications">A abrir as notificações</string>
+    <string name="tc_a11y_quick_settings">A abrir as definições rápidas</string>
+    <string name="tc_a11y_lock">A bloquear o ecrã</string>
+    <string name="tc_a11y_screenshot">A tirar uma captura de ecrã</string>
+    <string name="tc_a11y_power">A abrir o menu de energia</string>
+    <string name="tc_a11y_split">A dividir o ecrã</string>
+    <string name="tc_key_enter">Enter</string>
+    <string name="tc_key_search">Procurar</string>
+    <string name="tc_key_delete">Apagar</string>
+
+    <!-- digital assistant role -->
+    <string name="role_needs_android10">É necessário Android 10 ou mais recente para ser o assistente digital.</string>
+    <string name="role_unavailable">O papel de assistente digital não está disponível neste dispositivo.</string>
+    <string name="role_already">O MongoIA já é o assistente digital.</string>
+    <string name="role_request_failed">Não foi possível pedir o papel de assistente: %1$s</string>
+</resources>

@@ -2,11 +2,13 @@
 
 ## Before every build: bump the version
 
-`versionName` in `app/build.gradle` is `X.Y.Z` (Major.Minor.Patch) and is bumped **on every real code change, before compiling**:
+`versionName` (`appVersionName` in `app/build.gradle`) is `X.Y.Z` (Major.Minor.Patch) and is bumped **on every real code change, before compiling**:
 
 - **patch** — bug fix, tweak, small adjustment → `Z+1` (e.g. `1.0.0` → `1.0.1`)
 - **minor** — new feature or noticeable change → `Y+1`, `Z=0` (e.g. `1.0.1` → `1.1.0`)
 - **major** — big change or new subsystem → `X+1`, `Y=0`, `Z=0` (e.g. `1.1.0` → `2.0.0`)
+
+`versionCode` is **derived** from it in `app/build.gradle` (`major * 10000 + minor * 100 + patch`, e.g. `2.2.2` → `20202`), so bumping `appVersionName` is the only edit needed — never set `versionCode` by hand.
 
 That number is the app version (`PackageManager` / `BuildConfig.VERSION_NAME`) and the one the label at the bottom of the start screen shows: `MongoIA Android Assistant vX.Y.Z` (read from `BuildConfig.VERSION_NAME`, never hard-coded).
 
