@@ -304,6 +304,33 @@ public final class PhoneTools {
                 {"type":"object","properties":{}}
                 """,
                 REQ_NOTIF, PhoneTools::clearNotifications));
+
+        add(new Tool("list_sessions",
+                "List the previous chat sessions kept on the phone: id, title (taken from the user's first "
+                        + "message), date of the first and of the last message and number of turns, newest first.",
+                "sessions sessio converses historial historics anteriors llistar llistar sessions recuperar reprendre chats list",
+                """
+                {"type":"object","properties":{"limit":{"type":"integer","description":"Maximum number of sessions to return (default 20)."}}}
+                """,
+                PhoneTools::listSessions));
+
+        add(new Tool("read_session",
+                "Read the transcript of a previous chat session. Reading a session also resumes it: the "
+                        + "following messages go on in that session, so the user can continue that conversation.",
+                "llegir sessio historial conversa anterior reprendre continuar transcripcio read resume transcript",
+                """
+                {"type":"object","properties":{"id":{"type":"string","description":"Session id (from list_sessions/search_sessions) or the date of its first message, e.g. 2027-01-01."}},"required":["id"]}
+                """,
+                PhoneTools::readSession));
+
+        add(new Tool("search_sessions",
+                "Search text in the previous chat sessions (titles and messages) and return the matching "
+                        + "sessions with a snippet of each hit.",
+                "cercar buscar busca trobar cerca search historial sessions converses anteriors recordes",
+                """
+                {"type":"object","properties":{"query":{"type":"string","description":"Words to look for (case and accents are ignored)."},"limit":{"type":"integer","description":"Maximum number of sessions to return (default 5)."}},"required":["query"]}
+                """,
+                PhoneTools::searchSessions));
     }
 
     private static void add(Tool t) {
@@ -380,7 +407,9 @@ public final class PhoneTools {
                 + "shade, quick settings, lock, screenshot), inspect the screen, tap by text, WRITE TEXT into "
                 + "fields (type_text), press enter/search/delete, and read or "
                 + "clear notifications. You can also check which control options are enabled or disabled "
-                + "(accessibility, notification access) and how to enable them. Call this tool first with a short "
+                + "(accessibility, notification access) and how to enable them, and consult the previous chat "
+                + "sessions kept on the phone (list them, search text in them, or read/resume one). "
+                + "Call this tool first with a short "
                 + "query describing the action; the matching tools are returned and become available for you to "
                 + "call afterwards.";
         return def(SEARCH_TOOL_NAME, description,
@@ -411,7 +440,8 @@ public final class PhoneTools {
     private static String catalogSummary() {
         return "apps/URLs, calls/SMS, maps, alarms/timers, volume, brightness, flashlight, "
                 + "settings (wifi, bluetooth...), media, camera, device status, "
-                + "accessibility (global actions, inspect screen, tap by text, type text), notifications";
+                + "accessibility (global actions, inspect screen, tap by text, type text), notifications, "
+                + "previous chat sessions (list, read/resume and search)";
     }
 
     /* --------------------------------- Cerca --------------------------------- */
@@ -1239,6 +1269,64 @@ public final class PhoneTools {
     private static int volumePct(AudioManager am, int stream) {
         int max = Math.max(1, am.getStreamMaxVolume(stream));
         return Math.round(am.getStreamVolume(stream) * 100f / max);
+    }
+
+    /* ----------------------------- Sessions ----------------------------- */
+
+    private static String listSessions(Context ctx, JSONObject args) {
+        int limit = Math.max(1, Math.min(50, args.optInt("limit", 20)));
+        List<Sessions.Session> all = Sessions.all(ctx);
+        if (all.isEmpty()) return "No previous sessions.";
+        int n = Math.min(limit, all.size());
+        StringBuilder sb = new StringBuilder();
+        sb.append(all.size()).append(" session(s), newest first:\n");
+        for (int i = 0; i < n; i++) {
+            Sessions.Session s = all.get(i);
+            sb.append("- id=").append(s.id)
+                    .append(" | first=").append(Sessions.date(s.created))
+                    .append(" | last=").append(Sessions.date(s.updated))
+                    .append(" | turns=").append(Sessions.turns(s))
+                    .append(" | title: ").append(s.title.isEmpty() ? "(untitled)" : s.title)
+                    .append('\n');
+        }
+        return sb.toString().trim();
+    }
+
+    private static String readSession(Context ctx, JSONObject args) {
+        String id = args.optString("id", "").trim();
+        Sessions.Session s = Sessions.find(ctx, id);
+        if (s == null) s = Sessions.findByDay(ctx, id);
+        if (s == null) {
+            return "Error: no session '" + id + "'. Use list_sessions or search_sessions to get a valid id.";
+        }
+        Sessions.requestResume(s.id);
+        String body = Sessions.transcript(s, 12000);
+        return "Session " + s.id + " \"" + (s.title.isEmpty() ? "(untitled)" : s.title) + "\" resumed"
+                + " (first " + Sessions.date(s.created) + ", last " + Sessions.date(s.updated)
+                + ", " + Sessions.turns(s) + " turns):\n" + (body.isEmpty() ? "(empty)" : body);
+    }
+
+    private static String searchSessions(Context ctx, JSONObject args) {
+        String raw = args.optString("query", "").trim();
+        String q = Sessions.norm(raw);
+        if (q.isEmpty()) return "Error: empty query.";
+        int limit = Math.max(1, Math.min(20, args.optInt("limit", 5)));
+        StringBuilder sb = new StringBuilder();
+        int found = 0;
+        for (Sessions.Session s : Sessions.all(ctx)) {
+            if (found >= limit) break;
+            List<String> hits = Sessions.matches(s, q, 3);
+            if (hits.isEmpty()) continue;
+            found++;
+            sb.append("- id=").append(s.id)
+                    .append(" | first=").append(Sessions.date(s.created))
+                    .append(" | last=").append(Sessions.date(s.updated))
+                    .append(" | title: ").append(s.title.isEmpty() ? "(untitled)" : s.title)
+                    .append('\n');
+            for (String h : hits) sb.append("    ").append(h).append('\n');
+        }
+        if (found == 0) return "No session matches '" + raw + "'.";
+        return sb.toString().trim();
     }
 
     /* ----------------------------- Images (vision) ----------------------------- */

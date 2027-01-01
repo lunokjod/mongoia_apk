@@ -73,13 +73,16 @@ public final class DeepSeekClient {
             + "returned. If a tool returns that an option is DISABLED (accessibility, notification "
             + "access, permissions), explain to the user which option it is, what it is for and how to enable it. "
             + "If the user asks which options or permissions you have enabled, use get_accessibility_status "
-            + "(first via search_tool). After running the tools, briefly confirm the result.";
+            + "(first via search_tool). After running the tools, briefly confirm the result. "
+            + "The previous chat sessions are kept on the phone: with search_tool you can load list_sessions "
+            + "(id, title, first and last date), search_sessions (find text in the history) and read_session "
+            + "(read a whole conversation; it also resumes it, so the following messages go on in that session). "
+            + "Use them when the user refers to something talked about before, asks to continue an old "
+            + "conversation or wants to find something in the history.";
 
-    /* current session history (lost when the app closes) */
-    private static JSONArray HISTORY = new JSONArray();
-
+    /* Sessions of previous runs are on disk (see Sessions); this one starts clean on every app start */
     public static void resetHistory() {
-        synchronized (HISTORY) { HISTORY = new JSONArray(); }
+        Sessions.reset();
         PhoneTools.resetSession();
     }
 
@@ -116,9 +119,10 @@ public final class DeepSeekClient {
                 messages.put(sys);
 
                 /* conversation history (context accumulated in this session) */
-                synchronized (HISTORY) {
-                    for (int i = 0; i < HISTORY.length(); i++) {
-                        messages.put(HISTORY.getJSONObject(i));
+                Sessions.Session session = Sessions.active();
+                synchronized (session) {
+                    for (int i = 0; i < session.messages.length(); i++) {
+                        messages.put(session.messages.getJSONObject(i));
                     }
                 }
 
@@ -141,12 +145,12 @@ public final class DeepSeekClient {
 
                 String reply = runToolLoop(key, appCtx, messages, cb);
 
-                /* save the whole turn (question, tool calls and answer) into the history */
-                synchronized (HISTORY) {
-                    JSONArray next = new JSONArray();
-                    for (int i = 1; i < messages.length(); i++) next.put(messages.get(i));
-                    HISTORY = next;
-                }
+                /* save the whole turn (question, tool calls and answer) into the session */
+                JSONArray next = new JSONArray();
+                for (int i = 1; i < messages.length(); i++) next.put(messages.get(i));
+                Sessions.commit(appCtx, session, next, prompt);
+                /* read_session switches the conversation to the session it has read */
+                Sessions.applyPendingResume(appCtx);
 
                 cb.onResult(reply);
             } catch (Exception e) {
