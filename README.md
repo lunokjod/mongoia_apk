@@ -2,6 +2,18 @@
 
 Voice assistant with a 3D figure at the centre, speech transcription (STT), DeepSeek answers and reading the answer aloud with TTS.
 
+## Versioning (task before every build)
+
+`versionName` in `app/build.gradle` is `X.Y.Z` (Major.Minor.Patch) and is bumped **on every real code change, before compiling**:
+
+| Change | Bump |
+|---|---|
+| patch (bug fix, tweak, small adjustment) | `Z+1` (`1.0.0` → `1.0.1`) |
+| minor (new feature or noticeable change) | `Y+1`, `Z=0` (`1.0.1` → `1.1.0`) |
+| major (big change, new subsystem) | `X+1`, `Y=0`, `Z=0` (`1.1.0` → `2.0.0`) |
+
+That number is the app's version (`PackageManager` / `BuildConfig.VERSION_NAME`) and the one the label at the bottom of the start screen shows: `MongoIA Android Assistant vX.Y.Z`.
+
 ## Structure
 
 - `app/src/main/java/com/mongoia/app/MainActivity.java` — UI, STT, TTS, location, settings, chat log, streaming.
@@ -23,8 +35,9 @@ Voice assistant with a 3D figure at the centre, speech transcription (STT), Deep
   - On every request, `tools` contains only `search_tool` + the tools already loaded in this session.
   - The model calls `search_tool(query)`, the client searches the catalog and returns the matching tools (name, signature, description).
   - The returned tools are marked as loaded and become part of the `tools` of the next request; then the model can call them.
-- Tool-call loop in `DeepSeekClient`: up to **50 rounds** (`MAX_TOOL_ROUNDS`); the tool calls and results (`role: "tool"`) are added to the session history as the API requires (an `assistant` message with `tool_calls` immediately followed by the `tool` messages with the same `tool_call_id`).
+- Tool-call loop in `DeepSeekClient`: up to the rounds set in Settings > *Max tool calls* (preference `max_tool_rounds`, **50** by default via `DeepSeekClient.DEFAULT_MAX_TOOL_ROUNDS`); the tool calls and results (`role: "tool"`) are added to the session history as the API requires (an `assistant` message with `tool_calls` immediately followed by the `tool` messages with the same `tool_call_id`).
 - `thinking` is disabled in the requests to reduce latency (voice assistant); if the API returns `reasoning_content`, it is stored and sent back in the history.
+- Every tool call shows a line in the chat log in white and very small (`RelativeSizeSpan(0.55)`), one line per call, through `DeepSeekClient.Callback.onToolCall` (also written to logcat as `tool name(args) -> result`). The text is **not** the raw call: `ToolChat.describe()` turns it into a plain sentence for non-technical users, localized in the three `strings.xml` (`tc_*`): `open_app("Calculadora")` → «Obrir Calculadora», `set_volume(50)` → «Canviar el volum al 50%», `accessibility_action("back")` → «Tornar enrere»… `search_tool` returns `null` and is **not** shown (it is an internal lookup, not an action); an unknown tool falls back to «Fer una acció al telèfon». `open_app` resolves the package to the app's launcher name and texts are cut at 40 chars.
 - Catalog tools: `open_app`, `list_apps`, `open_url`, `dial_number`, `send_sms`, `navigate_to`, `set_timer`, `set_alarm`, `set_volume`, `set_brightness`, `toggle_flashlight`, `open_settings`, `media_control`, `open_camera`, `analyze_image`, `get_device_status`, `get_accessibility_status`, `accessibility_action`, `inspect_screen`, `tap_text`, `tap_xy`, `type_text`, `press_key`, `read_notifications`, `clear_notifications`, `show_image`, `list_sessions`, `read_session`, `search_sessions`, `delete_session`, `web_search`, `web_fetch`, `app_background`.
 - `analyze_image` understands images with DeepSeek's vision model (**`deepseek-flash`** accepts images; `deepseek-v4-pro` does not): it READS the image (http(s) URL, local path/`content://` URI, or the latest screenshot/photo via MediaStore), sends it as base64 to `POST /chat/completions` with `content` blocks `{type:"text"}` + `{type:"image_url", image_url:{url:"data:image/png;base64,...", detail}}` and returns the answer. Formats: JPEG, PNG, GIF, WebP (detected by magic bytes). Permission `READ_EXTERNAL_STORAGE` (≤32) / `READ_MEDIA_IMAGES` (33+) to read images from the phone (requested when the app starts).
 - When an image is analysed, the chat shows a **thumbnail** (`ImageSpan`, bitmap scaled to 200×110 dp max.) through the `PhoneTools.ImagePreviewListener` registered by MainActivity in `onCreate`.
@@ -122,6 +135,10 @@ A stack of **horizontal spectrum lines** with GL post-processing. Everything liv
 
 ### Assistant role
 - `MainActivity` declares `android.intent.action.ASSIST` + `CATEGORY_DEFAULT` (and the ASSIST `<queries>` entry), so it can be chosen in Settings > Apps > Default apps > Digital assistant app; the Settings screen also has a button that calls `RoleManager.createRequestRoleIntent(ROLE_ASSISTANT)` (Android 10+).
+- **Voice interaction service** (`MongoVoiceInteractionService`, metadata `@xml/voice_interaction_service` + `MongoVoiceInteractionSessionService` / `MongoVoiceInteractionSession`): what the system binds while MongoIA is the assistant. On invocation the session collects the assist data the system hands over (`AssistStructure`/`AssistContent`, and the screenshot on Android 10+) and opens `MainActivity` with `ACTION_ASSIST` through `startAssistantActivity()`. The session has no UI of its own and calls `finish()` right after.
+- `@xml/voice_interaction_service` must declare `android:recognitionService` (`MongoRecognitionService`, a stub `RecognitionService`): without it the system rejects the assistant as "unqualified" and, on Android 11 and older, **crashes the system process** (`VoiceInteractionManagerService` → `ComponentName` with a null class) when the assistant is switched. MongoIA keeps doing its own STT with the device's `SpeechRecognizer`.
+- `ACTION_ASSIST` in `MainActivity` (`handleAssistIntent`, from `onCreate` and `onNewIntent`): shows the chat panel, stores the assist data (`AssistContext`) and starts listening. `showWhenLocked` + `turnScreenOn` let it appear over the lock screen.
+- `AssistContext` turns the structure into one line — app, URL/data, the visible texts (no password fields, no duplicates) and the path of the screenshot — which `DeepSeekClient` appends to the user message as `[screen context: …]` (consumed once) and the system prompt explains; the screenshot path can be passed to `analyze_image`.
 
 ### Home app
 - `MainActivity` declares `MAIN` + `CATEGORY_HOME` + `CATEGORY_DEFAULT` (in addition to `MAIN`/`LAUNCHER`), so it can be chosen as the default Home app: Settings > Apps > Default apps > Home app, or the chooser that appears when pressing Home while no default launcher is set. On a computer: `adb shell cmd package set-home-activity com.mongoia.app`.

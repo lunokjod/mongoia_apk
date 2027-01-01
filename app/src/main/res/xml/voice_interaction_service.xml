@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- MongoIA as the phone's digital assistant: it can be launched from the lock screen and
+     receives the assist data (screen structure) and a screenshot of the screen. -->
+<voice-interaction-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:sessionService="com.mongoia.app.MongoVoiceInteractionSessionService"
+    android:recognitionService="com.mongoia.app.MongoRecognitionService"
+    android:supportsAssist="true"
+    android:supportsLaunchVoiceAssistFromKeyguard="true"
+    android:supportsLocalInteraction="true" />

@@ -42,6 +42,8 @@ public final class DeepSeekClient {
         void onError(String message);
         /** Text acumulat rebut fins ara en mode streaming. */
         default void onPartial(String text) {}
+        /** Crida a una eina feta pel model (nom i arguments JSON), abans d'executar-la. */
+        default void onToolCall(String name, String arguments) {}
     }
 
     public interface AudioCallback {
@@ -56,7 +58,21 @@ public final class DeepSeekClient {
                 .getString("api_key", BuildConfig.DEEPSEEK_API_KEY);
     }
 
-    private static final int MAX_TOOL_ROUNDS = 50;
+    static final String PREF_MAX_TOOL_ROUNDS = "max_tool_rounds";
+    static final int DEFAULT_MAX_TOOL_ROUNDS = 50;
+    /* consecutive identical tool calls (same name, arguments and result) that abort the turn */
+    private static final int REPEAT_LIMIT = 3;
+
+    /* Maximum tool rounds, configurable in Settings; falls back to the default if empty or invalid */
+    static int maxToolRounds(Context ctx) {
+        String v = ctx.getSharedPreferences("mongoia", Context.MODE_PRIVATE)
+                .getString(PREF_MAX_TOOL_ROUNDS, "");
+        try {
+            int n = Integer.parseInt(v == null ? "" : v.trim());
+            if (n > 0) return n;
+        } catch (NumberFormatException ignored) { }
+        return DEFAULT_MAX_TOOL_ROUNDS;
+    }
 
     private static final String SYSTEM_PROMPT =
             "You are a helpful assistant. ALWAYS answer in a single short sentence, in the language "
@@ -85,7 +101,11 @@ public final class DeepSeekClient {
             + "(read a whole conversation; it also resumes it, so the following messages go on in that session) "
             + "and delete_session (delete a session, after confirming with the user). "
             + "Use them when the user refers to something talked about before, asks to continue an old "
-            + "conversation or wants to find something in the history.";
+            + "conversation or wants to find something in the history. "
+            + "When the user invokes you as the phone's digital assistant, their message carries a "
+            + "'screen context' entry with the app and the texts that were on the screen, and the path "
+            + "of a screenshot of it: use it to know what the user is talking about, and that path can "
+            + "be given to analyze_image (path) if you need to see the screen.";
 
     /* Sessions of previous runs are on disk (see Sessions); this one starts clean on every app start */
     public static void resetHistory() {
@@ -207,6 +227,9 @@ public final class DeepSeekClient {
                 } else {
                     meta += " [mode: text — you may use text formatting]";
                 }
+                /* what was on screen when the app was invoked as the phone's assistant */
+                String screen = AssistContext.takeDescription();
+                if (!screen.isEmpty()) meta += " [screen context: " + screen + "]";
 
                 JSONObject reminder = new JSONObject();
                 reminder.put("role", "latest_reminder");
@@ -253,7 +276,11 @@ public final class DeepSeekClient {
     private static ChatOutcome runToolLoop(String key, Context ctx, JSONArray messages,
                                            boolean wantTitle, Callback cb) throws Exception {
         ChatOutcome outcome = new ChatOutcome();
-        for (int round = 0; round <= MAX_TOOL_ROUNDS; round++) {
+        int maxRounds = maxToolRounds(ctx);
+        String lastCall = null;
+        String lastResult = null;
+        int repeats = 0;
+        for (int round = 0; round <= maxRounds; round++) {
             JSONObject body = new JSONObject();
             body.put("model", MODEL);
             body.put("messages", messages);
@@ -276,8 +303,11 @@ public final class DeepSeekClient {
                 outcome.reply = r.content;
                 return outcome;
             }
-            if (round == MAX_TOOL_ROUNDS) {
-                throw new Exception("Too many consecutive tool calls");
+            android.util.Log.i("MongoIA", "tool round " + round + "/" + maxRounds + ", "
+                    + r.toolCalls.length() + " tool call(s)");
+            if (round == maxRounds) {
+                throw new Exception("Too many consecutive tool calls (" + (maxRounds + 1)
+                        + " requests, limit " + maxRounds + ")");
             }
             if (!r.content.isEmpty()) cb.onPartial("");
 
@@ -289,9 +319,20 @@ public final class DeepSeekClient {
                 JSONObject fn = tc.optJSONObject("function");
                 String name = fn != null ? fn.optString("name", "") : "";
                 String args = fn != null ? fn.optString("arguments", "{}") : "{}";
+                cb.onToolCall(name, args);
                 String result = PhoneTools.execute(ctx, name, args);
+                /* the model looping on the same call with the same result is stopped right away
+                   instead of burning all the rounds */
+                String call = name + " " + args;
+                repeats = call.equals(lastCall) && result.equals(lastResult) ? repeats + 1 : 0;
+                lastCall = call;
+                lastResult = result;
                 android.util.Log.i("MongoIA", "tool " + name + "(" + args + ") -> "
                         + (result.length() > 200 ? result.substring(0, 200) : result));
+                if (repeats >= REPEAT_LIMIT) {
+                    throw new Exception("The assistant keeps calling " + name
+                            + " with the same arguments and result (" + (repeats + 1) + " times)");
+                }
 
                 JSONObject toolMsg = new JSONObject();
                 toolMsg.put("role", "tool");
@@ -388,8 +429,13 @@ public final class DeepSeekClient {
                             if (tc.has("id") && !tc.isNull("id")) acc.id = tc.optString("id", "");
                             JSONObject fn = tc.optJSONObject("function");
                             if (fn != null) {
+                                /* the name may come in the first chunk only, or be repeated in
+                                   every chunk: append it only once */
                                 if (fn.has("name") && !fn.isNull("name")) {
-                                    acc.name.append(fn.optString("name", ""));
+                                    String part = fn.optString("name", "");
+                                    if (!part.isEmpty() && !part.contentEquals(acc.name)) {
+                                        acc.name.append(part);
+                                    }
                                 }
                                 if (fn.has("arguments") && !fn.isNull("arguments")) {
                                     acc.args.append(fn.optString("arguments", ""));

@@ -43,8 +43,15 @@ public class MainActivity extends Activity {
     private View overlay;          /* full screen settings / protected apps view */
     private View chatPanel;        /* log + answer */
     private View inputBar;         /* the "Pregunta a MongoIA..." row */
+    private View versionLabel;     /* build label shown for a few seconds at start */
+
+    private static final long VERSION_LABEL_MS = 10000;
     private ImageButton settingsButton;
     private float swipeStartX, swipeStartY;
+    private long swipeStartTime;
+    private int swipeStartScroll;
+    /* a swipe must be a decided movement: slower than this it is a drag (scroll) */
+    private static final int SWIPE_MIN_DP_PER_SECOND = 500;
     private TextView answer;
     private TextView logText;
     private android.widget.ScrollView logScroll;
@@ -229,6 +236,22 @@ public class MainActivity extends Activity {
         root.addView(row, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM));
+
+        /* small build label at the very bottom centre: hidden after 10 s or as soon as the
+           chat panel (text box) is opened */
+        TextView version = new TextView(this);
+        version.setText("MongoIA Android Assistant v" + BuildConfig.VERSION_NAME);
+        version.setTextColor(Color.parseColor("#888888"));
+        version.setTextSize(10);
+        version.setSingleLine(true);
+        FrameLayout.LayoutParams vLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        vLp.setMargins(0, 0, 0, dp(12));
+        root.addView(version, vLp);
+        versionLabel = version;
+        version.postDelayed(this::hideVersionLabel, VERSION_LABEL_MS);
+
         inputBar = row;
         chatPanel = textBox;
         /* everything starts hidden: only the waveform is on screen */
@@ -274,6 +297,37 @@ public class MainActivity extends Activity {
         requestImagePermission();
         PhoneTools.setImageListener((bytes, caption) ->
                 runOnUiThread(() -> appendImageThumbnail(bytes, caption)));
+        handleAssistIntent(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(android.content.Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleAssistIntent(intent);
+    }
+
+    /* Invoked as the phone's digital assistant: show the chat, take the assist data the system
+       hands over (screen texts, screenshot) and start listening */
+    private void handleAssistIntent(android.content.Intent intent) {
+        if (intent == null || !android.content.Intent.ACTION_ASSIST.equals(intent.getAction())) return;
+        android.util.Log.i("MongoIA", "assistant invoked");
+        try {
+            android.app.assist.AssistStructure structure =
+                    intent.getParcelableExtra(AssistContext.EXTRA_ASSIST_STRUCTURE);
+            android.app.assist.AssistContent content =
+                    intent.getParcelableExtra(AssistContext.EXTRA_ASSIST_CONTENT);
+            if (structure != null || content != null) {
+                AssistContext.store(this, structure, content);
+            }
+        } catch (Exception e) {
+            android.util.Log.i("MongoIA", "assist data failed: " + e);
+        }
+        /* the intent is consumed: the next invocation starts it over */
+        intent.setAction(android.content.Intent.ACTION_MAIN);
+        setChatVisible(true);
+        /* the assistant is ready to listen as soon as it opens */
+        uiHandler.postDelayed(this::startRecording, 350);
     }
 
     /* Thumbnail inside the chat log; tapping it opens the image file in the phone's viewer */
@@ -511,6 +565,27 @@ public class MainActivity extends Activity {
         });
         box.addView(spinner);
 
+        TextView roundsLabel = new TextView(this);
+        roundsLabel.setText(getString(R.string.settings_max_tool_rounds));
+        roundsLabel.setTextColor(Color.parseColor("#AAAAAA"));
+        roundsLabel.setTextSize(14);
+        roundsLabel.setPadding(0, dp(20), 0, dp(4));
+        box.addView(roundsLabel);
+
+        final EditText roundsField = new EditText(this);
+        roundsField.setHint(String.valueOf(DeepSeekClient.DEFAULT_MAX_TOOL_ROUNDS));
+        roundsField.setHintTextColor(Color.parseColor("#666666"));
+        roundsField.setTextColor(Color.WHITE);
+        roundsField.setInputType(InputType.TYPE_CLASS_NUMBER);
+        roundsField.setText(prefs.getString(DeepSeekClient.PREF_MAX_TOOL_ROUNDS, ""));
+        android.graphics.drawable.GradientDrawable rbg = new android.graphics.drawable.GradientDrawable();
+        rbg.setColor(Color.parseColor("#2A2A2A"));
+        rbg.setCornerRadius(dp(12));
+        rbg.setStroke(dp(1), Color.parseColor("#444444"));
+        roundsField.setBackground(rbg);
+        roundsField.setPadding(dp(12), dp(10), dp(12), dp(10));
+        box.addView(roundsField);
+
         Button protectedBtn = new Button(this);
         protectedBtn.setText(getString(R.string.settings_protected_apps));
         styleDialogButton(protectedBtn, "#7FB3FF", "#2A2A2A");
@@ -539,6 +614,7 @@ public class MainActivity extends Activity {
         styleDialogButton(saveBtn, "#7FB3FF", "#2A2A2A");
         saveBtn.setOnClickListener(v -> {
             prefs.putString("api_key", keyField.getText().toString().trim());
+            prefs.putString(DeepSeekClient.PREF_MAX_TOOL_ROUNDS, roundsField.getText().toString().trim());
             String oldLang = prefs.getString("lang", "ca-ES");
             String newLang = langCodes[selected[0]];
             prefs.putString("lang", newLang);
@@ -873,6 +949,19 @@ public class MainActivity extends Activity {
         refreshLog();
     }
 
+    /* one very small white line per tool call, in words a non-technical user understands
+       (ToolChat); search_tool and internal lookups are not shown */
+    private void appendToolCall(String name, String arguments) {
+        String line = ToolChat.describe(this, name, arguments);
+        if (line == null || line.isEmpty()) return;
+        int start = logContent.length();
+        logContent.append(line);
+        logContent.setSpan(new android.text.style.RelativeSizeSpan(0.55f),
+                start, logContent.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        logContent.append('\n');
+        refreshLog();
+    }
+
     /* question in grey, answer in white with rendered Markdown */
     private void appendQuestion(String q) {
         logContent.append('\n');
@@ -946,6 +1035,11 @@ public class MainActivity extends Activity {
                     feedSpeech(text);
                     drainSpeech(true);
                 });
+            }
+
+            @Override
+            public void onToolCall(String name, String arguments) {
+                runOnUiThread(() -> appendToolCall(name, arguments));
             }
 
             @Override
@@ -1218,6 +1312,9 @@ public class MainActivity extends Activity {
         /* a generous slop: a finger resting on the glass jitters, and we must not cancel
            the recording (or the long press) for that */
         final int slop = android.view.ViewConfiguration.get(this).getScaledTouchSlop() * 3;
+        /* once recording, an even wider margin: a finger held on the screen drifts, and the
+           recording must not die half way for a few pixels */
+        final int recordSlop = dp(48);
         final boolean[] scrolling = {false};
         final boolean[] recording = {false};
         final float[] down = new float[2];
@@ -1237,13 +1334,16 @@ public class MainActivity extends Activity {
                     uiHandler.postDelayed(pendingRecord, 350);
                     break;
                 case MotionEvent.ACTION_MOVE:
-                    if (!scrolling[0] && (Math.abs(ev.getX() - down[0]) > slop
-                            || Math.abs(ev.getY() - down[1]) > slop)) {
-                        scrolling[0] = true;
-                        cancelPendingRecord();
-                        if (recording[0]) {
-                            recording[0] = false;
-                            cancelRecording();
+                    if (!scrolling[0]) {
+                        int limit = recording[0] ? recordSlop : slop;
+                        if (Math.abs(ev.getX() - down[0]) > limit
+                                || Math.abs(ev.getY() - down[1]) > limit) {
+                            scrolling[0] = true;
+                            cancelPendingRecord();
+                            if (recording[0]) {
+                                recording[0] = false;
+                                cancelRecording();
+                            }
                         }
                     }
                     break;
@@ -1279,6 +1379,7 @@ public class MainActivity extends Activity {
 
     private void cancelRecording() {
         if (!listening) return;
+        android.util.Log.i("MongoIA", "stt cancelled");
         try { recognizer.cancel(); } catch (Exception ignored) {}
         endListening();
     }
@@ -1369,6 +1470,8 @@ public class MainActivity extends Activity {
      * Swipes on the window: in the top half (above the waveform) a swipe down shows the
      * settings button and a swipe up hides it; in the bottom half a swipe up shows the chat
      * (log + input bar) and a swipe down hides it.
+     * Only a quick, decided movement is a swipe: a slow drag (or one that scrolled the log)
+     * is for moving through the chat history.
      */
     @Override
     public boolean dispatchTouchEvent(MotionEvent ev) {
@@ -1376,19 +1479,28 @@ public class MainActivity extends Activity {
             case MotionEvent.ACTION_DOWN:
                 swipeStartX = ev.getX();
                 swipeStartY = ev.getY();
+                swipeStartTime = ev.getEventTime();
+                swipeStartScroll = logScroll != null ? logScroll.getScrollY() : 0;
                 break;
             case MotionEvent.ACTION_UP:
-                handleSwipe(ev.getX() - swipeStartX, ev.getY() - swipeStartY, swipeStartY);
+                handleSwipe(ev.getX() - swipeStartX, ev.getY() - swipeStartY, swipeStartY,
+                        ev.getEventTime() - swipeStartTime, swipeStartScroll);
                 break;
         }
         return super.dispatchTouchEvent(ev);
     }
 
-    private void handleSwipe(float dx, float dy, float startY) {
+    private void handleSwipe(float dx, float dy, float startY, long durationMs, int startScroll) {
         if (overlay != null) return;
+        /* while recording (finger held for the microphone) the chat must stay on screen */
+        if (listening) return;
         int h = getWindow().getDecorView().getHeight();
         if (h <= 0) return;
         if (Math.abs(dy) < dp(70) || Math.abs(dy) <= Math.abs(dx)) return;
+        float pxPerSecond = Math.abs(dy) * 1000f / Math.max(1L, durationMs);
+        if (pxPerSecond < dp(SWIPE_MIN_DP_PER_SECOND)) return;
+        /* the log moved: the user was scrolling the history, not swiping the panel */
+        if (logScroll != null && logScroll.getScrollY() != startScroll) return;
         boolean down = dy > 0;
         boolean upper = startY < h * 0.5f;
         if (upper) {
@@ -1413,11 +1525,21 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void hideVersionLabel() {
+        View v = versionLabel;
+        if (v == null || v.getVisibility() != View.VISIBLE) return;
+        v.animate().cancel();
+        v.animate().alpha(0f).setDuration(300)
+                .withEndAction(() -> v.setVisibility(View.GONE)).start();
+        versionLabel = null;
+    }
+
     private void setChatVisible(boolean visible) {
         if (chatPanel == null || inputBar == null) return;
         boolean shown = chatPanel.getVisibility() == View.VISIBLE;
         if (visible == shown) return;
         android.util.Log.i("MongoIA", "chat panel " + (visible ? "shown" : "hidden"));
+        if (visible) hideVersionLabel();
         if (!visible) {
             /* hide the keyboard too */
             android.view.inputmethod.InputMethodManager imm =
