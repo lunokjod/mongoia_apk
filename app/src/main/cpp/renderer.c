@@ -19,7 +19,7 @@ static float smoothThink = 0.0f;
 
 /* real spectrum: one 0..1 height per frequency band (fixed x positions, no scrolling),
    uploaded as a NSIG x 1 texture */
-#define NSIG 128
+#define NSIG 40
 static float spec[NSIG];
 static float pendingSpec[NSIG];
 static volatile int pendingSpecNew = 0;
@@ -88,9 +88,14 @@ static const char *FS_WAVE =
     "    if (sgn < 0.0 && abs(mid) < 0.5) continue;\n"
     "    float w = 1.0 - abs(mid) * 0.5;\n"
     "\n"
-    "    /* the lines themselves draw the spectrum: fixed bands in x, no scrolling */\n"
+    "    /* the lines themselves draw the spectrum: fixed bands in x, no scrolling;\n"
+    "       a 5-tap average across x keeps the profile smooth and sinusoidal */\n"
     "    float su = clamp(p.x + 0.5, 0.0, 1.0);\n"
-    "    float s = texture2D(uSig, vec2(su, 0.5)).r;\n"
+    "    float s = texture2D(uSig, vec2(su, 0.5)).r * 0.30\n"
+    "            + texture2D(uSig, vec2(clamp(su - 0.035, 0.0, 1.0), 0.5)).r * 0.20\n"
+    "            + texture2D(uSig, vec2(clamp(su + 0.035, 0.0, 1.0), 0.5)).r * 0.20\n"
+    "            + texture2D(uSig, vec2(clamp(su - 0.07, 0.0, 1.0), 0.5)).r * 0.15\n"
+    "            + texture2D(uSig, vec2(clamp(su + 0.07, 0.0, 1.0), 0.5)).r * 0.15;\n"
     "\n"
     "    float cy = mid * 0.065;\n"
     "    float idle = 0.0238 * sin(p.x * (2.0 + 0.6 * j) + t * (0.85 + 0.22 * j) + j * 1.3)\n"
@@ -98,7 +103,7 @@ static const char *FS_WAVE =
     "               + 0.0065 * sin(p.x * (6.1 + 0.3 * j) + t * (1.60 + 0.10 * j) + j * 0.7);\n"
     "    /* while the model is thinking the lines get restless */\n"
     "    float restless = (sin(p.x * 37.0 + t * 23.0 + j * 3.1)\n"
-    "                    + sin(p.x * 61.0 - t * 17.0 + j * 1.7)) * 0.5 * 0.035 * uThink;\n"
+    "                    + sin(p.x * 61.0 - t * 17.0 + j * 1.7)) * 0.5 * 0.012 * uThink;\n"
     "\n"
     "    float y = sgn * (cy * (1.0 + s * 1.15 * env)\n"
     "                   + s * (0.217 + 0.282 * w) * env\n"
@@ -114,12 +119,9 @@ static const char *FS_WAVE =
     "    vec3 glowCol = mix(vec3(0.08, 0.30, 0.95), vec3(0.36, 0.72, 1.00), w);\n"
     "    coreCol = mix(coreCol, vec3(0.88, 0.88, 1.00), uSpeak * 0.35);\n"
     "    glowCol = mix(glowCol, vec3(0.45, 0.42, 1.00), uSpeak * 0.55);\n"
-    "    /* while the model is thinking the palette drifts slowly through other colours */\n"
-    "    float hue = t * 0.13 + w * 0.22 + j * 0.05;\n"
-    "    vec3 thinkCore = 0.62 + 0.38 * cos(6.28318 * (hue + vec3(0.00, 0.33, 0.67)));\n"
-    "    vec3 thinkGlow = 0.55 + 0.45 * cos(6.28318 * (hue + 0.12 + vec3(0.00, 0.33, 0.67)));\n"
-    "    coreCol = mix(coreCol, thinkCore, uThink);\n"
-    "    glowCol = mix(glowCol, thinkGlow, uThink);\n"
+    "    /* while the model is thinking the lines drift towards pure white */\n"
+    "    coreCol = mix(coreCol, vec3(1.0, 1.0, 1.0), uThink);\n"
+    "    glowCol = mix(glowCol, vec3(1.0, 1.0, 1.0), uThink * 0.85);\n"
     "\n"
     "    col += coreCol * core * (0.55 + 0.45 * w);\n"
     "    col += glowCol * glow * (0.45 + 0.55 * w) * (0.75 + 0.60 * drive);\n"

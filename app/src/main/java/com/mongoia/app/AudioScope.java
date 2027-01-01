@@ -9,7 +9,7 @@ import android.media.audiofx.Visualizer;
  */
 public final class AudioScope {
 
-    public static final int BANDS = 128;
+    public static final int BANDS = 40;
 
     private Visualizer visualizer;
     private final float[] bands = new float[BANDS];
