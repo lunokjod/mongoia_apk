@@ -40,6 +40,7 @@ Voice assistant with a 3D figure at the centre, speech transcription (STT), Deep
 ### Interface
 - Theme `Theme.Black.NoTitleBar` (not fullscreen, so the system status bar stays visible).
 - Black background; the 3D drawing fills the whole screen.
+- The text lines that cross the waveform band (the vertical middle of the GL surface) fade out and get their colour back when they move away: `applyTextFade()` measures every layout line against the surface centre and applies a `FadeSpan` (a `ForegroundColorSpan` whose alpha goes from 0 inside the band to 1 at 10 % of the surface height); it is refreshed on every log change, on scroll and on layout changes (keyboard).
 - The conversation log fills **the whole screen** (`ScrollView` over the 3D drawing, with padding at the top for the settings button and at the bottom for the input bar). The chat **starts anchored at the bottom** (above the input bar) and grows upwards until it fills the screen; auto-scroll to the end only if the user is already there.
 - **Question in grey (#888888)** and **answer in white with rendered Markdown** (bold, italics, code, headings, lists, quotes, links) — to visually tell who is speaking.
 - The answer arrives as a **stream** (SSE): the text is shown as it is received; the TTS synthesizes sentence by sentence when each sentence is complete (see TTS).

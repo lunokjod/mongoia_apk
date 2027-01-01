@@ -40,6 +40,13 @@ public class MainActivity extends Activity {
     private android.widget.ScrollView logScroll;
     private EditText input;
     private final android.text.SpannableStringBuilder logContent = new android.text.SpannableStringBuilder();
+    private final java.util.List<FadeSpan> fadeSpans = new java.util.ArrayList<>();
+    private int fadeHash = -1;
+
+    /* foreground colour span used only to fade the text lines near the waveform */
+    private static final class FadeSpan extends android.text.style.ForegroundColorSpan {
+        FadeSpan(int color) { super(color); }
+    }
     private int streamStart = -1;
 
     private SpeechRecognizer recognizer;
@@ -101,6 +108,7 @@ public class MainActivity extends Activity {
 
         // long-press on the 3D drawing = record while held
         surface.setOnTouchListener(holdToRecordListener(true));
+        surface.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> applyTextFade());
 
         LinearLayout textBox = new LinearLayout(this);
         textBox.setOrientation(LinearLayout.VERTICAL);
@@ -135,6 +143,9 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         logScroll.addView(logHolder, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        View.OnLayoutChangeListener fadeOnLayout = (v, l, t, r, b, ol, ot, or, ob) -> applyTextFade();
+        logScroll.addOnLayoutChangeListener(fadeOnLayout);
+        logScroll.setOnScrollChangeListener((v, sx, sy, osx, osy) -> applyTextFade());
         textBox.addView(logScroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
@@ -513,8 +524,70 @@ public class MainActivity extends Activity {
     private void refreshLog() {
         /* only auto-scroll down if the user was already at the bottom; if they scrolled up, don't force it */
         boolean atBottom = !logScroll.canScrollVertically(1);
+        fadeHash = -1;
         logText.setText(logContent);
+        logText.post(this::applyTextFade);
         if (atBottom) logScroll.post(() -> logScroll.fullScroll(View.FOCUS_DOWN));
+    }
+
+    /*
+     * The text fades out while it crosses the waveform band in the middle of the view and
+     * gets its colour back when it moves away (scrolling or resizing the view).
+     */
+    private void applyTextFade() {
+        if (surface == null) return;
+        android.text.Layout layout = logText.getLayout();
+        if (layout == null) return;
+        int h = surface.getHeight();
+        if (h <= 0) return;
+
+        int[] lt = new int[2];
+        logText.getLocationOnScreen(lt);
+        int[] sf = new int[2];
+        surface.getLocationOnScreen(sf);
+        float centre = sf[1] + h * 0.5f;   /* centre of the waveform band, on screen */
+        float band = h * 0.10f;
+
+        int count = layout.getLineCount();
+        float[] alphas = new float[count];
+        int hash = 17 * 31 + logContent.length();
+        for (int i = 0; i < count; i++) {
+            float mid = lt[1] + (layout.getLineTop(i) + layout.getLineBottom(i)) * 0.5f;
+            float d = Math.abs(mid - centre);
+            float a = Math.min(1f, Math.max(0f, (d - band * 0.30f) / (band * 0.70f)));
+            alphas[i] = a;
+            hash = hash * 31 + Math.round(a * 100f);
+        }
+        if (hash == fadeHash) return;
+        fadeHash = hash;
+
+        for (FadeSpan sp : fadeSpans) logContent.removeSpan(sp);
+        fadeSpans.clear();
+        for (int i = 0; i < count; i++) {
+            if (alphas[i] >= 0.999f) continue;
+            int start = layout.getLineStart(i);
+            int end = layout.getLineEnd(i);
+            if (end <= start) continue;
+            int base = baseColorAt(start, end);
+            int color = (base & 0x00FFFFFF) | (Math.round(alphas[i] * 255f) << 24);
+            FadeSpan span = new FadeSpan(color);
+            logContent.setSpan(span, start, end, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            fadeSpans.add(span);
+        }
+        logText.setText(logContent);
+    }
+
+    /* colour of a range without counting the fade spans (question grey, otherwise white) */
+    private int baseColorAt(int start, int end) {
+        android.text.style.ForegroundColorSpan[] spans =
+                logContent.getSpans(start, end, android.text.style.ForegroundColorSpan.class);
+        for (android.text.style.ForegroundColorSpan sp : spans) {
+            if (sp instanceof FadeSpan) continue;
+            if (logContent.getSpanStart(sp) <= start && logContent.getSpanEnd(sp) >= end) {
+                return sp.getForegroundColor();
+            }
+        }
+        return Color.WHITE;
     }
 
     private void appendLog(String line) {
