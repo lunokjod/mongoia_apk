@@ -15,17 +15,17 @@ static float smoothLevel = 0.0f;
 static float smoothSpeak = 0.0f;
 static float speakClock = 0.0f;
 
-/* real audio signal: ring buffer of 0..1 amplitudes, uploaded as a 64x1 texture */
-#define NSIG 64
-static float sig[NSIG];
-static int sigHead = 0;
+/* real spectrum: one 0..1 height per frequency band (fixed x positions, no scrolling),
+   uploaded as a NSIG x 1 texture */
+#define NSIG 32
+static float spec[NSIG];
+static float pendingSpec[NSIG];
+static volatile int pendingSpecNew = 0;
 static unsigned char sigBytes[NSIG];
 static GLuint sigTex = 0;
 static volatile float pendingLevel = 0.0f;
 static volatile int pendingNew = 0;
 static volatile int speakingActive = 0;
-static float lastRealAt = -10.0f;
-static float pushTimer = 0.0f;
 
 static GLuint quadVbo = 0;
 
@@ -75,7 +75,6 @@ static const char *FS_WAVE =
     "  }\n"
     "  float idleEnv = 1.0 - smoothstep(0.88, 1.0, ax);\n"
     "\n"
-    "  float u = clamp(p.x * 0.5 + 0.5, 0.0, 1.0);\n"
     "  vec3 col = vec3(0.0);\n"
     "  /* five lines and their mirror image: the second half does the negative of the first */\n"
     "  for (int i = 0; i < 9; i++) {\n"
@@ -86,9 +85,8 @@ static const char *FS_WAVE =
     "    if (sgn < 0.0 && abs(mid) < 0.5) continue;   /* the centre line is not mirrored */\n"
     "    float w = 1.0 - abs(mid) * 0.5;\n"
     "\n"
-    "    /* the lines themselves draw the shape: the real audio envelope, which scrolls\n"
-    "       from right to left (each line a bit behind the previous one) */\n"
-    "    float su = clamp(u + j * 0.02 - 0.04, 0.0, 1.0);\n"
+    "    /* the lines themselves draw the spectrum: fixed bands in x, no scrolling */\n"
+    "    float su = clamp(p.x + 0.5, 0.0, 1.0);\n"
     "    float s = texture2D(uSig, vec2(su, 0.5)).r;\n"
     "\n"
     "    float cy = mid * 0.030;\n"
@@ -317,7 +315,7 @@ Java_com_mongoia_app_GLRenderer_nativeResize(JNIEnv *env, jobject thiz, jint w, 
     makeTargets(viewW, viewH);
 }
 
-/* one real sample from the microphone (or from the audio being played) */
+/* loudness (microphone level): drives the thickness/glow and a synthetic spectrum */
 JNIEXPORT void JNICALL
 Java_com_mongoia_app_GLRenderer_nativeSetRecording(JNIEnv *env, jobject thiz, jfloat lv) {
     (void)env; (void)thiz;
@@ -328,6 +326,25 @@ Java_com_mongoia_app_GLRenderer_nativeSetRecording(JNIEnv *env, jobject thiz, jf
     level = lv;
 }
 
+/* real spectrum from the FFT of the audio being played (AudioScope) */
+JNIEXPORT void JNICALL
+Java_com_mongoia_app_GLRenderer_nativeSetSpectrum(JNIEnv *env, jobject thiz, jfloatArray bands) {
+    (void)thiz;
+    if (bands == NULL) return;
+    jsize n = (*env)->GetArrayLength(env, bands);
+    if (n <= 0) return;
+    jfloat tmp[NSIG];
+    jsize m = n < NSIG ? n : NSIG;
+    (*env)->GetFloatArrayRegion(env, bands, 0, m, tmp);
+    for (jsize i = 0; i < NSIG; i++) {
+        float v = i < m ? tmp[i] : 0.0f;
+        if (v < 0.0f) v = 0.0f;
+        if (v > 1.0f) v = 1.0f;
+        pendingSpec[i] = v;
+    }
+    pendingSpecNew = 1;
+}
+
 JNIEXPORT void JNICALL
 Java_com_mongoia_app_GLRenderer_nativeSetSpeaking(JNIEnv *env, jobject thiz, jfloat lv) {
     (void)env; (void)thiz;
@@ -335,25 +352,10 @@ Java_com_mongoia_app_GLRenderer_nativeSetSpeaking(JNIEnv *env, jobject thiz, jfl
     speakingActive = lv > 0.0f ? 1 : 0;
 }
 
-static void pushSlot(float v) {
-    if (v < 0.0f) v = 0.0f;
-    if (v > 1.0f) v = 1.0f;
-    sig[sigHead] = v;
-    sigHead = (sigHead + 1) % NSIG;
-}
-
-/* oldest -> newest, so x = 0 on the left is the oldest sample; 5-tap moving average
-   so the curves come out round instead of spiky (plain 0..1 amplitude, no centring) */
+/* the heights are smoothed (attack fast, release slow) and uploaded as an NSIG x 1 texture */
 static void uploadSignal(void) {
-    static const float k[7] = {0.05f, 0.10f, 0.18f, 0.34f, 0.18f, 0.10f, 0.05f};
     for (int i = 0; i < NSIG; i++) {
-        float acc = 0.0f;
-        for (int j = -3; j <= 3; j++) {
-            int idx = (sigHead + i + j) % NSIG;
-            if (idx < 0) idx += NSIG;
-            acc += sig[idx] * k[j + 3];
-        }
-        int b = (int)(acc * 255.0f + 0.5f);
+        int b = (int)(spec[i] * 255.0f + 0.5f);
         if (b < 0) b = 0;
         if (b > 255) b = 255;
         sigBytes[i] = (unsigned char)b;
@@ -388,20 +390,25 @@ Java_com_mongoia_app_GLRenderer_nativeDraw(JNIEnv *env, jobject thiz) {
     smoothSpeak += (speaking - smoothSpeak) * (speaking > smoothSpeak ? 0.50f : 0.04f);
     speakClock += 0.016f;
 
-    /* one slot every 50 ms: the real sample if one arrived, silence otherwise; if the
-       output audio cannot be captured while speaking, a synthetic wobble fills in */
-    pushTimer += 0.016f;
-    while (pushTimer >= 0.05f) {
-        pushTimer -= 0.05f;
-        if (pendingNew) {
-            pushSlot(pendingLevel);
+    /* spectrum: fast attack, slow release; the microphone only gives a level, so a
+       synthetic (but fixed in x) spectrum is built from it, while the output audio
+       brings the real FFT bands */
+    for (int i = 0; i < NSIG; i++) spec[i] *= 0.88f;
+    if (pendingSpecNew) {
+        for (int i = 0; i < NSIG; i++) {
+            if (pendingSpec[i] > spec[i]) spec[i] = pendingSpec[i];
+        }
+        pendingSpecNew = 0;
+    } else if (pendingNew || speakingActive) {
+        float lv = pendingNew ? pendingLevel : 0.0f;
+        if (lv > 0.0f) {
+            for (int i = 0; i < NSIG; i++) {
+                float x = (float)i / (float)(NSIG - 1);
+                float bump = 0.55f + 0.45f * sinf(x * 9.0f + timeS * 3.1f) * sinf(x * 4.3f - timeS * 2.3f);
+                float v = lv * bump;
+                if (v > spec[i]) spec[i] = v;
+            }
             pendingNew = 0;
-            lastRealAt = timeS;
-        } else if (speakingActive && (timeS - lastRealAt) > 0.4f) {
-            float wob = 0.55f + 0.45f * sinf(speakClock * 9.0f) * sinf(speakClock * 3.7f);
-            pushSlot(0.20f + 0.55f * wob);
-        } else {
-            pushSlot(0.0f);
         }
     }
     float talk = smoothSpeak;
