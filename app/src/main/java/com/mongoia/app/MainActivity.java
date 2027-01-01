@@ -42,6 +42,8 @@ public class MainActivity extends Activity {
     private int streamStart = -1;
 
     private SpeechRecognizer recognizer;
+    private boolean listening;
+    private boolean fingerDown;
     private TextToSpeech tts;
     private boolean ttsReady = false;
     private String locationStr = "";
@@ -629,12 +631,15 @@ public class MainActivity extends Activity {
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_AUDIO);
             return;
         }
-        if (recognizer != null) return;
+        if (listening) return;
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
             appendLog(getString(R.string.speech_not_available));
+            logSttState("unavailable");
             return;
         }
-        recognizer = SpeechRecognizer.createSpeechRecognizer(this);
+        /* created once and kept: creating it per press cold-starts the recognition service */
+        if (recognizer == null) recognizer = SpeechRecognizer.createSpeechRecognizer(this);
+
         recognizer.setRecognitionListener(new android.speech.RecognitionListener() {
             @Override public void onReadyForSpeech(android.os.Bundle params) {}
             @Override public void onBeginningOfSpeech() {}
@@ -647,18 +652,30 @@ public class MainActivity extends Activity {
             private boolean gotResults = false;
 
             @Override public void onError(int error) {
-                /* if we already got the final text or the recognizer was cleaned up, ignore the late error */
-                if (gotResults || recognizer == null) return;
-                appendLog(noHeardMsg());
-                cleanupRecognizer();
+                /* if we already got the final text or the gesture was cancelled, ignore the late error */
+                if (gotResults || !listening) return;
+                android.util.Log.i("MongoIA", "stt error: " + errorName(error) + " (" + error + ")");
+                appendLog(noHeardMsg() + " (" + errorName(error) + ")");
+                /* a dead binder or a busy service is not reusable: rebuild it for the next press */
+                if (error == SpeechRecognizer.ERROR_CLIENT
+                        || error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY
+                        || error == SpeechRecognizer.ERROR_SERVER_DISCONNECTED) {
+                    destroyRecognizer();
+                } else {
+                    endListening();
+                }
             }
             @Override public void onResults(android.os.Bundle results) {
                 gotResults = true;
                 ArrayList<String> list = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
                 String text = (list != null && !list.isEmpty()) ? list.get(0) : "";
+                endListening();
+                if (text.isEmpty()) {
+                    appendLog(noHeardMsg());
+                    return;
+                }
                 input.setText(text);
-                cleanupRecognizer();
-                if (!text.isEmpty()) send(true);
+                send(true);
             }
             @Override public void onPartialResults(android.os.Bundle partial) {
                 /* we only show partial results, never speak them */
@@ -674,19 +691,40 @@ public class MainActivity extends Activity {
         intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
         intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
 
-        recognizer.startListening(intent);
+        listening = true;
+        logSttState("start lang=" + lang);
+        try {
+            recognizer.startListening(intent);
+        } catch (Exception e) {
+            android.util.Log.i("MongoIA", "stt startListening failed: " + e);
+            appendLog(noHeardMsg() + " (" + e.getClass().getSimpleName() + ")");
+            endListening();
+        }
     }
 
     private void stopRecording() {
-        if (recognizer != null) recognizer.stopListening();
+        if (listening) recognizer.stopListening();
     }
 
-    private void cleanupRecognizer() {
+    private void endListening() {
+        listening = false;
+        if (surface != null) surface.queueEvent(() -> GLRenderer.setRecording(0f));
+    }
+
+    private void destroyRecognizer() {
         if (recognizer != null) {
             try { recognizer.destroy(); } catch (Exception ignored) {}
             recognizer = null;
         }
-        if (surface != null) surface.queueEvent(() -> GLRenderer.setRecording(0f));
+        endListening();
+    }
+
+    /* Which speech recognition service the system uses (readable with `adb logcat -s MongoIA`) */
+    private void logSttState(String state) {
+        android.util.Log.i("MongoIA", "stt " + state + ": available="
+                + SpeechRecognizer.isRecognitionAvailable(this)
+                + " service=" + android.provider.Settings.Secure.getString(
+                        getContentResolver(), "voice_recognition_service"));
     }
 
     /*
@@ -707,6 +745,7 @@ public class MainActivity extends Activity {
                     down[1] = ev.getY();
                     scrolling[0] = false;
                     recording[0] = false;
+                    fingerDown = true;
                     cancelPendingRecord();
                     pendingRecord = () -> {
                         recording[0] = true;
@@ -726,6 +765,7 @@ public class MainActivity extends Activity {
                     }
                     break;
                 case MotionEvent.ACTION_UP:
+                    fingerDown = false;
                     cancelPendingRecord();
                     if (!scrolling[0] && recording[0]) {
                         recording[0] = false;
@@ -735,6 +775,7 @@ public class MainActivity extends Activity {
                     }
                     break;
                 case MotionEvent.ACTION_CANCEL:
+                    fingerDown = false;
                     cancelPendingRecord();
                     if (recording[0]) {
                         recording[0] = false;
@@ -754,10 +795,9 @@ public class MainActivity extends Activity {
     }
 
     private void cancelRecording() {
-        if (recognizer != null) {
-            try { recognizer.cancel(); } catch (Exception ignored) {}
-            cleanupRecognizer();
-        }
+        if (!listening) return;
+        try { recognizer.cancel(); } catch (Exception ignored) {}
+        endListening();
     }
 
     private String noHeardMsg() {
@@ -775,6 +815,10 @@ public class MainActivity extends Activity {
             case SpeechRecognizer.ERROR_RECOGNIZER_BUSY: return "busy";
             case SpeechRecognizer.ERROR_SERVER: return "server";
             case SpeechRecognizer.ERROR_SPEECH_TIMEOUT: return "no speech detected";
+            case SpeechRecognizer.ERROR_TOO_MANY_REQUESTS: return "too many requests";
+            case SpeechRecognizer.ERROR_SERVER_DISCONNECTED: return "server disconnected";
+            case SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED: return "language not supported";
+            case SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE: return "language unavailable";
             default: return "unknown (" + e + ")";
         }
     }
@@ -789,8 +833,12 @@ public class MainActivity extends Activity {
             return;
         }
         if (requestCode == REQ_AUDIO) {
-            if (granted) startRecording();
-            else appendLog(getString(R.string.mic_permission_denied));
+            /* the permission dialog pauses the activity and drops the gesture: only record if the finger is still down */
+            if (granted) {
+                if (fingerDown) startRecording();
+            } else {
+                appendLog(getString(R.string.mic_permission_denied));
+            }
             return;
         }
         /* REQ_IMAGES: if denied, analyze_image already reports it when called */
@@ -799,6 +847,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         cancelPendingRecord();
+        destroyRecognizer();
         PhoneTools.setImageListener(null);
         if (tts != null) {
             tts.stop();
@@ -816,8 +865,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        /* leaving the app drops the gesture: cancel instead of sending a half utterance */
+        fingerDown = false;
         cancelPendingRecord();
+        cancelRecording();
         surface.onPause();
-        if (recognizer != null) stopRecording();
     }
 }

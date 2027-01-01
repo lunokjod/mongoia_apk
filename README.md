@@ -56,9 +56,14 @@ Voice assistant with a 3D figure at the centre, speech transcription (STT), Deep
 
 ### Voice (STT)
 - There is no record button: **holding** for 350 ms on the chat text list (or the 3D drawing) starts recording; releasing stops it and sends (the UP event is consumed so the long press does not trigger links). Moving the finger (scroll) cancels the recording and scrolls. A short tap does nothing.
+- The transcription uses the system speech recognition service (`android.speech.SpeechRecognizer` → the device's `RecognitionService`, i.e. Google's voice services). Gboard is not involved: its microphone is a separate voice-typing UI.
+- The `SpeechRecognizer` is created once and reused; only when the service reports a broken binder (`ERROR_CLIENT`, `ERROR_RECOGNIZER_BUSY`, `ERROR_SERVER_DISCONNECTED`) is it rebuilt for the next press.
 - Recognition language configurable from settings (`EXTRA_LANGUAGE`).
 - Partial results are never shown nor spoken.
-- If an `onError` arrives after `onResults`, it is ignored (typical residual error of `stopListening`).
+- If an `onError` arrives after `onResults` (typical residual error of `stopListening`) or after the gesture was cancelled, it is ignored.
+- Failures are shown in the chat with the error name (`network`, `no match`, `busy`, `language not supported`, `language unavailable`, …) and logged: `adb logcat -s MongoIA` prints, on every start, the language, `SpeechRecognizer.isRecognitionAvailable()` and the `voice_recognition_service` in use.
+- **Android 11 (API 30)**: package visibility hides the recognition service unless the manifest declares `<queries><intent><action android:name="android.speech.RecognitionService"/></intent></queries>` (it does). Beyond that, recognition needs a default voice input service on the phone (Google) with microphone permission and a supported language — Catalan (`ca-ES`) is the app default.
+- Leaving the app (permission dialog, home) cancels the recording instead of sending a half utterance.
 
 ### Images
 - `analyze_image` calls the vision model (`DeepSeekClient.visionSync`) with the image as a `data:` URL; the thumbnail is added to the chat log when the image is loaded.
