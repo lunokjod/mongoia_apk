@@ -85,7 +85,7 @@ Voice assistant with a 3D figure at the centre, speech transcription (STT), Deep
 - Every message sent to the LLM carries a context line:
   `[time: yyyy-MM-dd HH:mm | origin: audio (transcribed voice) / text typed in the box | location: lat, lon]`
 - Location: last known GPS/network position, rounded to 3 decimals (low resolution). Permissions `ACCESS_FINE_LOCATION` and `ACCESS_COARSE_LOCATION`.
-- System prompt (English): "You are a helpful assistant. ALWAYS answer in a single short sentence, in the user's language." + tool/option instructions.
+- System prompt (English): "You are a helpful assistant. ALWAYS answer in a single short sentence, in the language indicated below (the one chosen in the app Settings)." + tool/option/past-sessions instructions + a **LANGUAGE** block built per request from the `lang` preference (`ca-ES` → Catalan, `es-ES` → Spanish, `en-US` → English, `fr-FR`, `it-IT`, `pt-PT`, `de-DE`): "the user's language (Settings) is X (code). Write your answer to the user ALWAYS in X, even if the question, the tool results or the tool arguments are in another language." So the model no longer has to guess the language from the question.
 
 ### 3D renderer (OpenGL ES 2.0)
 A stack of **horizontal waveform lines** (5), drawn analytically with SDFs in a fragment shader and post-processed with GL filters. Everything lives in `app/src/main/cpp/renderer.c` (JNI bridge in `GLRenderer`), one full-screen quad and three programs:

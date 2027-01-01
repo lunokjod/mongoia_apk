@@ -57,7 +57,8 @@ public final class DeepSeekClient {
     private static final int MAX_TOOL_ROUNDS = 50;
 
     private static final String SYSTEM_PROMPT =
-            "You are a helpful assistant. ALWAYS answer in a single short sentence, in the user's language. "
+            "You are a helpful assistant. ALWAYS answer in a single short sentence, in the language "
+            + "indicated below (the one chosen in the app Settings). "
             + "Every message carries an origin tag: if it is 'audio (transcribed voice)' the user is speaking to you "
             + "and your answer will be read aloud (make it natural to listen to); if it is 'text typed in the box' "
             + "the user is writing (you may use text formatting). "
@@ -85,6 +86,27 @@ public final class DeepSeekClient {
     public static void resetHistory() {
         Sessions.reset();
         PhoneTools.resetSession();
+    }
+
+    /* The language chosen in Settings (voice & interface) is the one the answer must be in */
+    private static String languageRule(Context ctx) {
+        String code = ctx.getSharedPreferences("mongoia", Context.MODE_PRIVATE)
+                .getString("lang", "ca-ES");
+        String lc = code == null ? "" : code.toLowerCase(java.util.Locale.ROOT);
+        String name;
+        if (lc.startsWith("ca")) name = "Catalan";
+        else if (lc.startsWith("es")) name = "Spanish";
+        else if (lc.startsWith("en")) name = "English";
+        else if (lc.startsWith("fr")) name = "French";
+        else if (lc.startsWith("it")) name = "Italian";
+        else if (lc.startsWith("pt")) name = "Portuguese";
+        else if (lc.startsWith("de")) name = "German";
+        else name = "English";
+
+        return "\n\nLANGUAGE: the user's language (Settings) is " + name + " (" + code + "). "
+                + "Write your answer to the user ALWAYS in " + name + ", even if the question, the "
+                + "tool results or the tool arguments are in another language. Do not switch language "
+                + "on your own and do not answer in English unless " + name + " is English.";
     }
 
     private static String voiceId(Context ctx) {
@@ -116,7 +138,7 @@ public final class DeepSeekClient {
                 JSONArray messages = new JSONArray();
                 JSONObject sys = new JSONObject();
                 sys.put("role", "system");
-                sys.put("content", SYSTEM_PROMPT);
+                sys.put("content", SYSTEM_PROMPT + languageRule(appCtx));
                 messages.put(sys);
 
                 /* conversation history (context accumulated in this session) */
