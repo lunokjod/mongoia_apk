@@ -60,13 +60,12 @@ static const char *FS_WAVE =
     "\n"
     "void main() {\n"
     "  vec2 p = vUv * 2.0 - 1.0;\n"
-    "  if (abs(p.y) > 0.62) { gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0); return; }\n"
+    "  if (abs(p.y) > 0.80) { gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0); return; }\n"
     "\n"
     "  float t = uTime;\n"
     "  float drive = max(uLevel, uSpeak);\n"
     "\n"
-    "  /* three segments: the waveform lives only in the middle third, flat outside (0 at\n"
-    "     the two corners and at the screen tips) */\n"
+    "  /* three segments: the waveform lives only in the middle third, flat outside */\n"
     "  float ax = abs(p.x);\n"
     "  float env = 0.0;\n"
     "  if (ax < 0.3333333) {\n"
@@ -76,22 +75,23 @@ static const char *FS_WAVE =
     "\n"
     "  float u = clamp(p.x * 0.5 + 0.5, 0.0, 1.0);\n"
     "  vec3 col = vec3(0.0);\n"
-    "  for (int i = 0; i < 5; i++) {\n"
+    "  /* five lines and their mirror image: the second half does the negative of the first */\n"
+    "  for (int i = 0; i < 9; i++) {\n"
     "    float fi = float(i);\n"
-    "    float mid = fi - 2.0;\n"
+    "    float sgn = (i < 5) ? 1.0 : -1.0;\n"
+    "    float j = (i < 5) ? fi : fi - 5.0;\n"
+    "    float mid = j - 2.0;\n"
+    "    if (sgn < 0.0 && abs(mid) < 0.5) continue;   /* the centre line is not mirrored */\n"
     "    float w = 1.0 - abs(mid) * 0.5;\n"
     "\n"
-    "    /* real audio: the envelope history, each line a bit behind the previous one */\n"
-    "    float su = clamp(u + fi * 0.03 - 0.06, 0.0, 1.0);\n"
-    "    /* the sample is stored as 0.5 = zero, 0 = -1 and 1 = +1: it pushes up and down */\n"
-    "    float sv = (texture2D(uSig, vec2(su, 0.5)).r - 0.5) * 2.0;\n"
-    "    float av = abs(sv);\n"
+    "    float su = clamp(u + j * 0.03 - 0.06, 0.0, 1.0);\n"
+    "    float s = texture2D(uSig, vec2(su, 0.5)).r;\n"
     "\n"
     "    float cy = mid * 0.030;\n"
-    "    float idle = 0.0035 * sin(p.x * (2.2 + 0.5 * fi) + t * (0.9 + 0.15 * fi) + fi);\n"
-    "    float y = cy * (1.0 + av * 2.6 * env)\n"
-    "            + sv * (0.20 + 0.26 * w) * env\n"
-    "            + idle * env;\n"
+    "    float idle = 0.0035 * sin(p.x * (2.2 + 0.5 * j) + t * (0.9 + 0.15 * j) + j);\n"
+    "    float y = sgn * (cy * (1.0 + s * 2.6 * env)\n"
+    "                   + s * (0.20 + 0.26 * w) * env\n"
+    "                   + idle * env);\n"
     "\n"
     "    float d = abs(p.y - y);\n"
     "    float th = 0.0026 + 0.0024 * drive;\n"
@@ -336,13 +336,9 @@ static void pushSlot(float v) {
 }
 
 /* oldest -> newest, so x = 0 on the left is the oldest sample; 5-tap moving average
-   so the curves come out round instead of spiky, then the range of the window is
-   measured so the value is signed around its middle (0.5 = zero) and the wave goes
-   both above and below the line */
+   so the curves come out round instead of spiky (plain 0..1 amplitude, no centring) */
 static void uploadSignal(void) {
     static const float k[5] = {0.10f, 0.20f, 0.40f, 0.20f, 0.10f};
-    float tmp[NSIG];
-    float mn = 1e9f, mx = -1e9f;
     for (int i = 0; i < NSIG; i++) {
         float acc = 0.0f;
         for (int j = -2; j <= 2; j++) {
@@ -350,18 +346,7 @@ static void uploadSignal(void) {
             if (idx < 0) idx += NSIG;
             acc += sig[idx] * k[j + 2];
         }
-        tmp[i] = acc;
-        if (acc < mn) mn = acc;
-        if (acc > mx) mx = acc;
-    }
-    float mid = 0.5f * (mn + mx);
-    float half = 0.5f * (mx - mn);
-    if (half < 0.02f) half = 0.02f;
-    for (int i = 0; i < NSIG; i++) {
-        float v = (tmp[i] - mid) / half;
-        if (v < -1.0f) v = -1.0f;
-        if (v > 1.0f) v = 1.0f;
-        int b = (int)((v * 0.5f + 0.5f) * 255.0f + 0.5f);
+        int b = (int)(acc * 255.0f + 0.5f);
         if (b < 0) b = 0;
         if (b > 255) b = 255;
         sigBytes[i] = (unsigned char)b;
