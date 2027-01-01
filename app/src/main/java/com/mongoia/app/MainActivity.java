@@ -49,6 +49,7 @@ public class MainActivity extends Activity {
     private boolean ttsReady = false;
     private final java.util.concurrent.atomic.AtomicInteger speechQueue =
             new java.util.concurrent.atomic.AtomicInteger();
+    private final AudioScope audioScope = new AudioScope();
     private String locationStr = "";
     private final StringBuilder speechPending = new StringBuilder();
     private int speechProcessed = 0;
@@ -612,6 +613,7 @@ public class MainActivity extends Activity {
         speechPending.setLength(0);
         speechProcessed = 0;
         speechQueue.set(0);
+        audioScope.stop();
         setSpeakingGL(0f);
         if (ttsReady) tts.stop();
     }
@@ -624,6 +626,7 @@ public class MainActivity extends Activity {
     private void speechFinished() {
         if (speechQueue.decrementAndGet() > 0) return;
         speechQueue.set(0);
+        audioScope.stop();
         setSpeakingGL(0f);
     }
 
@@ -650,6 +653,7 @@ public class MainActivity extends Activity {
         if (plain.isEmpty() || !ttsReady) return;
         android.util.Log.i("MongoIA", "TTS: " + plain);
         speechQueue.incrementAndGet();
+        audioScope.start();
         setSpeakingGL(1f);
         /* QUEUE_ADD: sentences are played one after another, never overlapping */
         tts.speak(plain, TextToSpeech.QUEUE_ADD, null, "resp" + (utteranceSeq++));
@@ -958,6 +962,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         cancelPendingRecord();
+        audioScope.stop();
         destroyRecognizer();
         PhoneTools.setImageListener(null);
         if (tts != null) {

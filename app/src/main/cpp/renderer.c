@@ -15,11 +15,23 @@ static float smoothLevel = 0.0f;
 static float smoothSpeak = 0.0f;
 static float speakClock = 0.0f;
 
+/* real audio signal: ring buffer of 0..1 amplitudes, uploaded as a 64x1 texture */
+#define NSIG 64
+static float sig[NSIG];
+static int sigHead = 0;
+static unsigned char sigBytes[NSIG];
+static GLuint sigTex = 0;
+static volatile float pendingLevel = 0.0f;
+static volatile int pendingNew = 0;
+static volatile int speakingActive = 0;
+static float lastRealAt = -10.0f;
+static float pushTimer = 0.0f;
+
 static GLuint quadVbo = 0;
 
 /* programs */
 static GLuint progWave = 0, progBlur = 0, progComp = 0;
-static GLint wPos = -1, wTime = -1, wLevel = -1, wSpeak = -1, wPx = -1;
+static GLint wPos = -1, wTime = -1, wLevel = -1, wSpeak = -1, wPx = -1, wSig = -1;
 static GLint bPos = -1, bTex = -1, bTexel = -1, bDir = -1;
 static GLint cPos = -1, cScene = -1, cBloom = -1, cRes = -1, cTime = -1;
 
@@ -43,50 +55,49 @@ static const char *FS_WAVE =
     "uniform float uLevel;\n"
     "uniform float uSpeak;\n"
     "uniform float uPx;\n"
+    "uniform sampler2D uSig;\n"
     "varying vec2 vUv;\n"
     "\n"
     "void main() {\n"
     "  vec2 p = vUv * 2.0 - 1.0;\n"
-    "  /* the lines live in a band around the middle of the screen */\n"
-    "  if (abs(p.y) > 0.62) { gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0); return; }\n"
+    "  if (abs(p.y) > 0.45) { gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0); return; }\n"
     "\n"
     "  float t = uTime;\n"
     "  float drive = max(uLevel, uSpeak);\n"
     "  float e = cos(clamp(p.x, -1.0, 1.0) * 1.35);\n"
     "  float env = e * e;\n"
+    "  float u = clamp(p.x * 0.5 + 0.5, 0.0, 1.0);\n"
     "\n"
     "  vec3 col = vec3(0.0);\n"
     "  for (int i = 0; i < 5; i++) {\n"
     "    float fi = float(i);\n"
     "    float mid = fi - 2.0;\n"
-    "    float cy = mid * 0.062;\n"
     "    float w = 1.0 - abs(mid) * 0.5;\n"
     "\n"
-    "    float k = 2.4 + 0.45 * fi;\n"
-    "    float ph = fi * 0.85;\n"
-    "    float amp = (0.012 + 0.020 * w) * (0.55 + 0.45 * sin(t * 0.7 + ph))\n"
-    "              + drive * (0.075 + 0.075 * w);\n"
-    "    float wob = sin(p.x * k + t * (1.1 + 0.17 * fi) + ph) * 0.62\n"
-    "              + sin(p.x * k * 2.1 - t * 1.6 + ph * 1.7) * 0.26\n"
-    "              + sin(p.x * k * 3.9 + t * 2.4 + ph * 2.3) * 0.12;\n"
-    "    float y = cy + amp * env * wob;\n"
+    "    /* real audio: the envelope history, each line a bit behind the previous one */\n"
+    "    float su = clamp(u + fi * 0.045 - 0.09, 0.0, 1.0);\n"
+    "    float s = texture2D(uSig, vec2(su, 0.5)).r;\n"
+    "\n"
+    "    float cy = mid * 0.030;\n"
+    "    float idle = 0.0026 * sin(p.x * (2.6 + 0.7 * fi) + t * (1.0 + 0.2 * fi) + fi);\n"
+    "    float y = cy * (1.0 + s * 1.8)\n"
+    "            + (s - 0.08) * (0.028 + 0.055 * w) * env\n"
+    "            + idle * env;\n"
     "\n"
     "    float d = abs(p.y - y);\n"
-    "    float th = 0.0028 + 0.0026 * drive;\n"
+    "    float th = 0.0026 + 0.0024 * drive;\n"
     "    float core = smoothstep(th + uPx * 1.6, th - uPx * 0.6, d);\n"
     "    float glow = exp(-d * 150.0) * 0.55 + exp(-d * 30.0) * 0.16;\n"
     "\n"
     "    vec3 coreCol = mix(vec3(0.62, 0.80, 1.00), vec3(0.97, 0.99, 1.00), w);\n"
     "    vec3 glowCol = mix(vec3(0.08, 0.30, 0.95), vec3(0.36, 0.72, 1.00), w);\n"
-    "    /* the assistant's voice shifts the palette slightly towards violet */\n"
     "    coreCol = mix(coreCol, vec3(0.88, 0.88, 1.00), uSpeak * 0.35);\n"
     "    glowCol = mix(glowCol, vec3(0.45, 0.42, 1.00), uSpeak * 0.55);\n"
     "\n"
     "    col += coreCol * core * (0.55 + 0.45 * w);\n"
     "    col += glowCol * glow * (0.45 + 0.55 * w) * (0.75 + 0.60 * drive);\n"
     "  }\n"
-    "  /* faint haze over the band */\n"
-    "  col += vec3(0.18, 0.36, 0.85) * exp(-abs(p.y) * 3.2) * (0.03 + 0.05 * drive);\n"
+    "  col += vec3(0.18, 0.36, 0.85) * exp(-abs(p.y) * 5.0) * (0.03 + 0.05 * drive);\n"
     "\n"
     "  gl_FragColor = vec4(col, 1.0);\n"
     "}\n";
@@ -207,6 +218,11 @@ static void makeTargets(int w, int h) {
 }
 
 static void initGL(void) {
+    /* a new EGL context invalidates the previous targets: force them to be recreated */
+    sceneTex = sceneFbo = bloomTexA = bloomFboA = bloomTexB = bloomFboB = 0;
+    sceneW = sceneH = bloomW = bloomH = 0;
+    sigTex = 0;
+
     progWave = linkProgram(FS_WAVE);
     progBlur = linkProgram(FS_BLUR);
     progComp = linkProgram(FS_COMP);
@@ -220,6 +236,7 @@ static void initGL(void) {
     wLevel = glGetUniformLocation(progWave, "uLevel");
     wSpeak = glGetUniformLocation(progWave, "uSpeak");
     wPx = glGetUniformLocation(progWave, "uPx");
+    wSig = glGetUniformLocation(progWave, "uSig");
 
     bPos = glGetAttribLocation(progBlur, "aPos");
     bTex = glGetUniformLocation(progBlur, "uTex");
@@ -241,6 +258,14 @@ static void initGL(void) {
     glGenBuffers(1, &quadVbo);
     glBindBuffer(GL_ARRAY_BUFFER, quadVbo);
     glBufferData(GL_ARRAY_BUFFER, sizeof(quad), quad, GL_STATIC_DRAW);
+
+    glGenTextures(1, &sigTex);
+    glBindTexture(GL_TEXTURE_2D, sigTex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE, NSIG, 1, 0, GL_LUMINANCE, GL_UNSIGNED_BYTE, NULL);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 
     glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
     glDisable(GL_DEPTH_TEST);
@@ -276,11 +301,14 @@ Java_com_mongoia_app_GLRenderer_nativeResize(JNIEnv *env, jobject thiz, jint w, 
     makeTargets(viewW, viewH);
 }
 
+/* one real sample from the microphone (or from the audio being played) */
 JNIEXPORT void JNICALL
 Java_com_mongoia_app_GLRenderer_nativeSetRecording(JNIEnv *env, jobject thiz, jfloat lv) {
     (void)env; (void)thiz;
     if (lv < 0.0f) lv = 0.0f;
     if (lv > 1.0f) lv = 1.0f;
+    pendingLevel = lv;
+    pendingNew = 1;
     level = lv;
 }
 
@@ -288,6 +316,27 @@ JNIEXPORT void JNICALL
 Java_com_mongoia_app_GLRenderer_nativeSetSpeaking(JNIEnv *env, jobject thiz, jfloat lv) {
     (void)env; (void)thiz;
     speaking = lv > 0.0f ? 1.0f : 0.0f;
+    speakingActive = lv > 0.0f ? 1 : 0;
+}
+
+static void pushSlot(float v) {
+    if (v < 0.0f) v = 0.0f;
+    if (v > 1.0f) v = 1.0f;
+    sig[sigHead] = v;
+    sigHead = (sigHead + 1) % NSIG;
+}
+
+/* oldest -> newest, so x = 0 on the left is the oldest sample */
+static void uploadSignal(void) {
+    for (int i = 0; i < NSIG; i++) {
+        float v = sig[(sigHead + i) % NSIG];
+        int b = (int)(v * 255.0f + 0.5f);
+        if (b < 0) b = 0;
+        if (b > 255) b = 255;
+        sigBytes[i] = (unsigned char)b;
+    }
+    glBindTexture(GL_TEXTURE_2D, sigTex);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, NSIG, 1, GL_LUMINANCE, GL_UNSIGNED_BYTE, sigBytes);
 }
 
 static void blurPass(GLuint srcTex, GLuint dstFbo, int srcW, int srcH,
@@ -312,12 +361,27 @@ Java_com_mongoia_app_GLRenderer_nativeDraw(JNIEnv *env, jobject thiz) {
 
     timeS += 0.016f;
 
-    /* microphone level rises fast and falls slowly; the speaking flag the opposite */
     smoothLevel += (level - smoothLevel) * (level > smoothLevel ? 0.45f : 0.06f);
     smoothSpeak += (speaking - smoothSpeak) * (speaking > smoothSpeak ? 0.50f : 0.04f);
     speakClock += 0.016f;
-    float talk = smoothSpeak * (0.55f + 0.45f * sinf(speakClock * 9.0f) * sinf(speakClock * 3.7f));
-    if (talk < 0.0f) talk = 0.0f;
+
+    /* one slot every 50 ms: the real sample if one arrived, silence otherwise; if the
+       output audio cannot be captured while speaking, a synthetic wobble fills in */
+    pushTimer += 0.016f;
+    while (pushTimer >= 0.05f) {
+        pushTimer -= 0.05f;
+        if (pendingNew) {
+            pushSlot(pendingLevel);
+            pendingNew = 0;
+            lastRealAt = timeS;
+        } else if (speakingActive && (timeS - lastRealAt) > 0.4f) {
+            float wob = 0.55f + 0.45f * sinf(speakClock * 9.0f) * sinf(speakClock * 3.7f);
+            pushSlot(0.20f + 0.55f * wob);
+        } else {
+            pushSlot(0.0f);
+        }
+    }
+    float talk = smoothSpeak;
 
     /* 1) waveform into the scene target */
     glBindFramebuffer(GL_FRAMEBUFFER, sceneFbo);
@@ -328,6 +392,9 @@ Java_com_mongoia_app_GLRenderer_nativeDraw(JNIEnv *env, jobject thiz) {
     glUniform1f(wLevel, smoothLevel);
     glUniform1f(wSpeak, talk);
     glUniform1f(wPx, 2.0f / (float)sceneH);
+    glActiveTexture(GL_TEXTURE0);
+    uploadSignal();
+    glUniform1i(wSig, 0);
     bindQuad(wPos);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     unbindQuad(wPos);
