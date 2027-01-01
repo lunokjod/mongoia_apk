@@ -1,0 +1,91 @@
+package com.mongoia.app;
+
+import android.accessibilityservice.AccessibilityServiceInfo;
+import android.app.NotificationManager;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.pm.ResolveInfo;
+import android.os.Build;
+import android.provider.Settings;
+import android.view.accessibility.AccessibilityManager;
+
+import java.util.List;
+
+/** Detection of the device control options: accessibility, notifications and WRITE_SETTINGS. */
+public final class DeviceAccess {
+
+    private DeviceAccess() {}
+
+    public static boolean isAccessibilityEnabled(Context ctx) {
+        /* source of truth: the system list of enabled services */
+        boolean systemSaysEnabled = false;
+        boolean systemAnswered = false;
+        try {
+            AccessibilityManager am =
+                    (AccessibilityManager) ctx.getSystemService(Context.ACCESSIBILITY_SERVICE);
+            if (am != null) {
+                systemAnswered = true;
+                String ourId = new ComponentName(ctx, MongoAccessibilityService.class).flattenToShortString();
+                List<AccessibilityServiceInfo> list =
+                        am.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK);
+                if (list != null) {
+                    for (AccessibilityServiceInfo info : list) {
+                        if (ourId.equals(info.getId())) {
+                            systemSaysEnabled = true;
+                            break;
+                        }
+                        ResolveInfo ri = info.getResolveInfo();
+                        if (ri != null && ri.serviceInfo != null) {
+                            String riId = new ComponentName(ri.serviceInfo.packageName, ri.serviceInfo.name)
+                                    .flattenToShortString();
+                            if (ourId.equals(riId)) {
+                                systemSaysEnabled = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (!systemSaysEnabled && am.isEnabled() == false) {
+                    /* accessibilitat desactivada globalment */
+                    return false;
+                }
+            }
+        } catch (Exception ignored) {}
+        if (systemSaysEnabled) return true;
+        /* if the system answered and our service is not there, it is disabled */
+        if (systemAnswered) return false;
+        /* fallback: if the service is connected in this process, it is active */
+        return MongoAccessibilityService.isRunning();
+    }
+
+    public static boolean isNotificationAccessEnabled(Context ctx) {
+        ComponentName cn = new ComponentName(ctx, MongoNotificationListener.class);
+        if (Build.VERSION.SDK_INT >= 27) {
+            try {
+                NotificationManager nm =
+                        (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+                if (nm != null) return nm.isNotificationListenerAccessGranted(cn);
+            } catch (Exception ignored) {}
+        }
+        try {
+            String flat = Settings.Secure.getString(
+                    ctx.getContentResolver(), "enabled_notification_listeners");
+            if (flat != null) {
+                String full = cn.flattenToString();
+                String shortId = cn.flattenToShortString();
+                for (String part : flat.split(":")) {
+                    if (part.equals(full) || part.equals(shortId)) return true;
+                }
+            }
+        } catch (Exception ignored) {}
+        return MongoNotificationListener.get() != null;
+    }
+
+    public static boolean canWriteSettings(Context ctx) {
+        try {
+            return Settings.System.canWrite(ctx);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+}

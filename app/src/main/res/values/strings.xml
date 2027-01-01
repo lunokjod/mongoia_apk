@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">MongoIA</string>
+
+    <string name="accessibility_service_label">MongoIA</string>
+    <string name="accessibility_service_description">Allows MongoIA to control and inspect the phone: global actions (home, back, recents, notifications), reading the screen and the notifications.</string>
+
+    <string name="input_hint">Ask MongoIA…</string>
+    <string name="send">Send</string>
+    <string name="settings">Settings</string>
+    <string name="settings_api_key">DeepSeek API key</string>
+    <string name="settings_language">Language (voice &amp; interface)</string>
+    <string name="save">Save</string>
+    <string name="cancel">Cancel</string>
+    <string name="error_prefix">Error: </string>
+    <string name="speech_not_available">Speech recognition is not available on this device.</string>
+    <string name="mic_permission_denied">Microphone permission denied.</string>
+    <string name="no_heard">I didn\'t hear you well.</string>
+</resources>

@@ -1,0 +1,556 @@
+package com.mongoia.app;
+
+import android.content.Context;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * Client de l'API de DeepSeek.
+ *  - Chat:  POST https://api.deepseek.com/chat/completions  (model deepseek-flash)
+ *  - TTS:   POST https://api.deepseek.com/v1/tools/tts      (veus stella / tide, wav o pcm)
+ *  - ASR:   POST https://api.deepseek.com/v1/tools/asr      (multipart, WAV o Ogg Opus)
+ * Docs: https://api-docs.deepseek.com
+ */
+public final class DeepSeekClient {
+
+    private static final String CHAT_ENDPOINT = "https://api.deepseek.com/chat/completions";
+    private static final String TTS_ENDPOINT = "https://api.deepseek.com/v1/tools/tts";
+    private static final String ASR_ENDPOINT = "https://api.deepseek.com/v1/tools/asr";
+    private static final String MODEL = "deepseek-flash";
+
+    private static final ExecutorService POOL = Executors.newSingleThreadExecutor();
+
+    public interface Callback {
+        void onResult(String text);
+        void onError(String message);
+        /** Text acumulat rebut fins ara en mode streaming. */
+        default void onPartial(String text) {}
+    }
+
+    public interface AudioCallback {
+        void onAudio(File file);
+        void onError(String message);
+    }
+
+    private DeepSeekClient() {}
+
+    private static String apiKey(Context ctx) {
+        return ctx.getSharedPreferences("mongoia", Context.MODE_PRIVATE)
+                .getString("api_key", BuildConfig.DEEPSEEK_API_KEY);
+    }
+
+    private static final int MAX_TOOL_ROUNDS = 50;
+
+    private static final String SYSTEM_PROMPT =
+            "You are a helpful assistant. ALWAYS answer in a single short sentence, in the user's language. "
+            + "Every message carries an origin tag: if it is 'audio (transcribed voice)' the user is speaking to you "
+            + "and your answer will be read aloud (make it natural to listen to); if it is 'text typed in the box' "
+            + "the user is writing (you may use text formatting). "
+            + "You can control the user's phone with tools. At first you only have search_tool, which searches the "
+            + "phone tool catalog (open apps and URLs, list installed apps, dial, SMS, maps, "
+            + "alarms, timers, volume, brightness, flashlight, settings, media, camera, device "
+            + "status, and with accessibility: global actions like back/home/recents/notifications, "
+            + "inspect the screen, tap by text, type text into fields (type_text), press enter, "
+            + "read and clear notifications) and understand images (analyze_image: URL, path, latest screenshot "
+            + "or photo). When the user "
+            + "asks you to do something on the phone, call search_tool first with a short query; the tools "
+            + "returned will be available and you can call them on the next step. Do not invent tools that were not "
+            + "returned. If a tool returns that an option is DISABLED (accessibility, notification "
+            + "access, permissions), explain to the user which option it is, what it is for and how to enable it. "
+            + "If the user asks which options or permissions you have enabled, use get_accessibility_status "
+            + "(first via search_tool). After running the tools, briefly confirm the result.";
+
+    /* current session history (lost when the app closes) */
+    private static JSONArray HISTORY = new JSONArray();
+
+    public static void resetHistory() {
+        synchronized (HISTORY) { HISTORY = new JSONArray(); }
+        PhoneTools.resetSession();
+    }
+
+    private static String voiceId(Context ctx) {
+        return ctx.getSharedPreferences("mongoia", Context.MODE_PRIVATE)
+                .getString("voice_id", "stella");
+    }
+
+    /* ------------------------------ CHAT ------------------------------ */
+
+    public static void ask(final Context ctx, final String prompt, final Callback cb) {
+        ask(ctx, prompt, false, "", cb);
+    }
+
+    public static void ask(final Context ctx, final String prompt, final boolean fromVoice, final Callback cb) {
+        ask(ctx, prompt, fromVoice, "", cb);
+    }
+
+    public static void ask(final Context ctx, final String prompt, final boolean fromVoice,
+                           final String location, final Callback cb) {
+        final String key = apiKey(ctx);
+        final Context appCtx = ctx.getApplicationContext();
+        POOL.execute(() -> {
+            try {
+                if (key == null || key.isEmpty()) {
+                    cb.onError("DeepSeek API key is missing");
+                    return;
+                }
+
+                JSONArray messages = new JSONArray();
+                JSONObject sys = new JSONObject();
+                sys.put("role", "system");
+                sys.put("content", SYSTEM_PROMPT);
+                messages.put(sys);
+
+                /* conversation history (context accumulated in this session) */
+                synchronized (HISTORY) {
+                    for (int i = 0; i < HISTORY.length(); i++) {
+                        messages.put(HISTORY.getJSONObject(i));
+                    }
+                }
+
+                String now = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm",
+                        java.util.Locale.getDefault()).format(new java.util.Date());
+                String meta = "[time: " + now + " | origin: "
+                        + (fromVoice ? "audio (transcribed voice)" : "text typed in the box")
+                        + (location != null && !location.isEmpty() ? " | location: " + location : "")
+                        + "]";
+                if (fromVoice) {
+                    meta += " [mode: voice — answer to be listened to, no lists or symbols]";
+                } else {
+                    meta += " [mode: text — you may use text formatting]";
+                }
+
+                JSONObject user = new JSONObject();
+                user.put("role", "user");
+                user.put("content", meta + "\n" + prompt);
+                messages.put(user);
+
+                String reply = runToolLoop(key, appCtx, messages, cb);
+
+                /* save the whole turn (question, tool calls and answer) into the history */
+                synchronized (HISTORY) {
+                    JSONArray next = new JSONArray();
+                    for (int i = 1; i < messages.length(); i++) next.put(messages.get(i));
+                    HISTORY = next;
+                }
+
+                cb.onResult(reply);
+            } catch (Exception e) {
+                cb.onError(e.getClass().getSimpleName() + ": " + e.getMessage());
+            }
+        });
+    }
+
+    /**
+     * Streaming conversation + tools loop: sends the request with tools (search_tool + loaded
+     * tools), emits the partial text, runs the tool calls returned by the model and sends the
+     * result back until the model gives a text answer.
+     */
+    private static String runToolLoop(String key, Context ctx, JSONArray messages, Callback cb)
+            throws Exception {
+        for (int round = 0; round <= MAX_TOOL_ROUNDS; round++) {
+            JSONObject body = new JSONObject();
+            body.put("model", MODEL);
+            body.put("messages", messages);
+            body.put("stream", true);
+            body.put("thinking", new JSONObject().put("type", "disabled"));
+            body.put("tools", PhoneTools.toolsForRequest(ctx));
+
+            RoundResult r = streamRound(CHAT_ENDPOINT, key, body, cb);
+
+            JSONObject asst = new JSONObject();
+            asst.put("role", "assistant");
+            asst.put("content", r.content);
+            if (!r.reasoning.isEmpty()) asst.put("reasoning_content", r.reasoning);
+
+            if (r.toolCalls.length() == 0) {
+                messages.put(asst);
+                return r.content;
+            }
+            if (round == MAX_TOOL_ROUNDS) {
+                throw new Exception("Too many consecutive tool calls");
+            }
+            if (!r.content.isEmpty()) cb.onPartial("");
+
+            asst.put("tool_calls", r.toolCalls);
+            messages.put(asst);
+
+            for (int i = 0; i < r.toolCalls.length(); i++) {
+                JSONObject tc = r.toolCalls.getJSONObject(i);
+                JSONObject fn = tc.optJSONObject("function");
+                String name = fn != null ? fn.optString("name", "") : "";
+                String args = fn != null ? fn.optString("arguments", "{}") : "{}";
+                String result = PhoneTools.execute(ctx, name, args);
+                android.util.Log.i("MongoIA", "tool " + name + "(" + args + ") -> "
+                        + (result.length() > 200 ? result.substring(0, 200) : result));
+
+                JSONObject toolMsg = new JSONObject();
+                toolMsg.put("role", "tool");
+                toolMsg.put("tool_call_id", tc.optString("id", ""));
+                toolMsg.put("content", result);
+                messages.put(toolMsg);
+            }
+        }
+        throw new Exception("Could not complete the conversation");
+    }
+
+    private static final class ToolCallAcc {
+        String id = "";
+        final StringBuilder name = new StringBuilder();
+        final StringBuilder args = new StringBuilder();
+    }
+
+    private static final class RoundResult {
+        String content = "";
+        String reasoning = "";
+        JSONArray toolCalls = new JSONArray();
+    }
+
+    /** One chat round with stream: true (SSE). Accumulates content, reasoning and tool calls. */
+    private static RoundResult streamRound(String endpoint, String key, JSONObject body, Callback cb)
+            throws Exception {
+        StringBuilder content = new StringBuilder();
+        StringBuilder reasoning = new StringBuilder();
+        java.util.Map<Integer, ToolCallAcc> accs = new java.util.TreeMap<>();
+        HttpURLConnection conn = null;
+        try {
+            byte[] payload = body.toString().getBytes(StandardCharsets.UTF_8);
+            conn = (HttpURLConnection) new URL(endpoint).openConnection();
+            conn.setRequestMethod("POST");
+            conn.setRequestProperty("Content-Type", "application/json");
+            conn.setRequestProperty("Accept", "text/event-stream");
+            conn.setRequestProperty("Authorization", "Bearer " + key);
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(120000);
+            conn.setDoOutput(true);
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(payload);
+            }
+
+            int code = conn.getResponseCode();
+            if (code < 200 || code >= 300) {
+                throw new Exception("HTTP " + code + ": " + readAll(conn.getErrorStream()));
+            }
+
+            try (BufferedReader br = new BufferedReader(
+                    new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = br.readLine()) != null) {
+                    if (!line.startsWith("data:")) continue;
+                    String data = line.substring(5).trim();
+                    if (data.isEmpty()) continue;
+                    if ("[DONE]".equals(data)) break;
+
+                    JSONObject chunk;
+                    try {
+                        chunk = new JSONObject(data);
+                    } catch (Exception e) {
+                        continue;
+                    }
+                    JSONArray choices = chunk.optJSONArray("choices");
+                    if (choices == null || choices.length() == 0) continue;
+                    JSONObject delta = choices.getJSONObject(0).optJSONObject("delta");
+                    if (delta == null) continue;
+
+                    String c = delta.optString("content", "");
+                    if (!c.isEmpty() && !"null".equals(c)) {
+                        content.append(c);
+                        cb.onPartial(content.toString());
+                    }
+                    String rc = delta.optString("reasoning_content", "");
+                    if (!rc.isEmpty() && !"null".equals(rc)) reasoning.append(rc);
+
+                    JSONArray tcs = delta.optJSONArray("tool_calls");
+                    if (tcs != null) {
+                        for (int i = 0; i < tcs.length(); i++) {
+                            JSONObject tc = tcs.getJSONObject(i);
+                            int idx = tc.optInt("index", 0);
+                            ToolCallAcc acc = accs.get(idx);
+                            if (acc == null) {
+                                acc = new ToolCallAcc();
+                                accs.put(idx, acc);
+                            }
+                            if (tc.has("id") && !tc.isNull("id")) acc.id = tc.optString("id", "");
+                            JSONObject fn = tc.optJSONObject("function");
+                            if (fn != null) {
+                                if (fn.has("name") && !fn.isNull("name")) {
+                                    acc.name.append(fn.optString("name", ""));
+                                }
+                                if (fn.has("arguments") && !fn.isNull("arguments")) {
+                                    acc.args.append(fn.optString("arguments", ""));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+
+        RoundResult r = new RoundResult();
+        r.content = content.toString();
+        r.reasoning = reasoning.toString();
+        for (ToolCallAcc acc : accs.values()) {
+            JSONObject fn = new JSONObject();
+            fn.put("name", acc.name.toString());
+            fn.put("arguments", acc.args.length() > 0 ? acc.args.toString() : "{}");
+            JSONObject tc = new JSONObject();
+            tc.put("id", acc.id);
+            tc.put("type", "function");
+            tc.put("function", fn);
+            r.toolCalls.put(tc);
+        }
+        return r;
+    }
+
+    /* ------------------------------ VISION ---------------------------- */
+
+    /**
+     * Calls DeepSeek's vision model (deepseek-flash accepts images) with an image and a
+     * prompt. Synchronous: called from the tools thread (PhoneTools).
+     * Docs: https://api-docs.deepseek.com/guides/vision/
+     */
+    public static String visionSync(Context ctx, String prompt, byte[] imageBytes, String mime, String detail)
+            throws Exception {
+        String key = apiKey(ctx);
+        if (key == null || key.isEmpty()) throw new Exception("DeepSeek API key is missing");
+        String b64 = android.util.Base64.encodeToString(imageBytes, android.util.Base64.NO_WRAP);
+
+        JSONObject user = new JSONObject();
+        user.put("role", "user");
+        JSONArray content = new JSONArray();
+        JSONObject textPart = new JSONObject();
+        textPart.put("type", "text");
+        textPart.put("text", prompt);
+        content.put(textPart);
+        JSONObject imgPart = new JSONObject();
+        imgPart.put("type", "image_url");
+        JSONObject imageUrl = new JSONObject();
+        imageUrl.put("url", "data:" + mime + ";base64," + b64);
+        if (detail != null && !detail.isEmpty()) imageUrl.put("detail", detail);
+        imgPart.put("image_url", imageUrl);
+        content.put(imgPart);
+        user.put("content", content);
+
+        JSONArray messages = new JSONArray();
+        messages.put(user);
+
+        JSONObject body = new JSONObject();
+        body.put("model", MODEL);
+        body.put("messages", messages);
+        body.put("stream", false);
+        body.put("thinking", new JSONObject().put("type", "disabled"));
+
+        HttpURLConnection conn = null;
+        try {
+            byte[] payload = body.toString().getBytes(StandardCharsets.UTF_8);
+            conn = (HttpURLConnection) new URL(CHAT_ENDPOINT).openConnection();
+            conn.setRequestMethod("POST");
+            conn.setRequestProperty("Content-Type", "application/json");
+            conn.setRequestProperty("Authorization", "Bearer " + key);
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(120000);
+            conn.setDoOutput(true);
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(payload);
+            }
+            int code = conn.getResponseCode();
+            String resp = readAll(code >= 200 && code < 300
+                    ? conn.getInputStream() : conn.getErrorStream());
+            if (code < 200 || code >= 300) throw new Exception("HTTP " + code + ": " + resp);
+            JSONObject json = new JSONObject(resp);
+            JSONArray choices = json.optJSONArray("choices");
+            if (choices == null || choices.length() == 0) throw new Exception("Resposta buida");
+            JSONObject msg = choices.getJSONObject(0).optJSONObject("message");
+            return msg != null ? msg.optString("content", "") : "";
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    /* ------------------------------- TTS ------------------------------ */
+
+    public static void speak(final Context ctx, final String text, final AudioCallback cb) {
+        final String key = apiKey(ctx);
+        final String voice = voiceId(ctx);
+        POOL.execute(() -> {
+            HttpURLConnection conn = null;
+            try {
+                if (key == null || key.isEmpty()) {
+                    cb.onError("DeepSeek API key is missing");
+                    return;
+                }
+                JSONObject body = new JSONObject();
+                body.put("text", text);
+                body.put("voice_id", voice);
+                body.put("format", "pcm");
+                body.put("filter_markdown", true);
+
+                byte[] payload = body.toString().getBytes(StandardCharsets.UTF_8);
+
+                conn = (HttpURLConnection) new URL(TTS_ENDPOINT).openConnection();
+                conn.setRequestMethod("POST");
+                conn.setRequestProperty("Content-Type", "application/json");
+                conn.setRequestProperty("Authorization", "Bearer " + key);
+                conn.setConnectTimeout(15000);
+                conn.setReadTimeout(120000);
+                conn.setDoOutput(true);
+                try (OutputStream os = conn.getOutputStream()) {
+                    os.write(payload);
+                }
+
+                int code = conn.getResponseCode();
+                if (code < 200 || code >= 300) {
+                    cb.onError("HTTP " + code + ": " + readAll(conn.getErrorStream()));
+                    return;
+                }
+
+                String ctype = conn.getContentType();
+                File out = new File(ctx.getCacheDir(), "tts_" + System.currentTimeMillis() + ".pcm");
+                try (InputStream is = conn.getInputStream();
+                     FileOutputStream fos = new FileOutputStream(out)) {
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = is.read(buf)) > 0) fos.write(buf, 0, n);
+                }
+                if (out.length() < 100) {
+                    cb.onError("Empty audio (content-type: " + ctype + ")");
+                    return;
+                }
+                /* The TTS returns 16-bit mono 24 kHz PCM. We wrap it in a WAV with a
+                   hand-written header so MediaPlayer can play it. */
+                File wav = new File(ctx.getCacheDir(), "tts_" + System.currentTimeMillis() + ".wav");
+                byte[] pcm = new byte[(int) out.length()];
+                try (FileInputStream fis = new FileInputStream(out)) {
+                    int off = 0, r;
+                    while (off < pcm.length && (r = fis.read(pcm, off, pcm.length - off)) > 0) off += r;
+                }
+                /* if the server returned a complete WAV, use it as is */
+                if (pcm.length > 44 && pcm[0] == 'R' && pcm[1] == 'I' && pcm[2] == 'F' && pcm[3] == 'F') {
+                    wav = out;
+                } else {
+                    writeWav(wav, pcm, 24000, 1, 16);
+                }
+                out.delete();
+                cb.onAudio(wav);
+            } catch (Exception e) {
+                cb.onError(e.getClass().getSimpleName() + ": " + e.getMessage());
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        });
+    }
+
+    /* ------------------------------- ASR ------------------------------ */
+
+    public static void transcribe(final Context ctx, final File audio, final Callback cb) {
+        final String key = apiKey(ctx);
+        POOL.execute(() -> {
+            HttpURLConnection conn = null;
+            try {
+                if (key == null || key.isEmpty()) {
+                    cb.onError("DeepSeek API key is missing");
+                    return;
+                }
+                String boundary = "----mongoia" + UUID.randomUUID().toString().replace("-", "");
+                String filename = audio.getName();
+                String mime = filename.endsWith(".ogg") ? "audio/ogg" : "audio/wav";
+
+                conn = (HttpURLConnection) new URL(ASR_ENDPOINT).openConnection();
+                conn.setRequestMethod("POST");
+                conn.setRequestProperty("Authorization", "Bearer " + key);
+                conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
+                conn.setConnectTimeout(15000);
+                conn.setReadTimeout(180000);
+                conn.setDoOutput(true);
+                conn.setChunkedStreamingMode(8192);
+
+                try (OutputStream os = conn.getOutputStream()) {
+                    os.write(("--" + boundary + "\r\n").getBytes(StandardCharsets.UTF_8));
+                    os.write(("Content-Disposition: form-data; name=\"file\"; filename=\""
+                            + filename + "\"\r\n").getBytes(StandardCharsets.UTF_8));
+                    os.write(("Content-Type: " + mime + "\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+                    try (FileInputStream fis = new FileInputStream(audio)) {
+                        byte[] buf = new byte[8192];
+                        int n;
+                        while ((n = fis.read(buf)) > 0) os.write(buf, 0, n);
+                    }
+                    os.write(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
+                }
+
+                int code = conn.getResponseCode();
+                String resp = readAll(code >= 200 && code < 300
+                        ? conn.getInputStream() : conn.getErrorStream());
+
+                if (code < 200 || code >= 300) {
+                    cb.onError("HTTP " + code + ": " + resp);
+                    return;
+                }
+                JSONObject json = new JSONObject(resp);
+                cb.onResult(json.optString("text", ""));
+            } catch (Exception e) {
+                cb.onError(e.getClass().getSimpleName() + ": " + e.getMessage());
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        });
+    }
+
+    /** Writes a 16-bit PCM WAV file with a RIFF header. */
+    private static void writeWav(File file, byte[] pcm, int sampleRate, int channels, int bits)
+            throws Exception {
+        int byteRate = sampleRate * channels * bits / 8;
+        int blockAlign = channels * bits / 8;
+        int dataLen = pcm.length;
+        try (FileOutputStream fos = new FileOutputStream(file)) {
+            fos.write("RIFF".getBytes(StandardCharsets.US_ASCII));
+            fos.write(intLe(36 + dataLen));
+            fos.write("WAVE".getBytes(StandardCharsets.US_ASCII));
+            fos.write("fmt ".getBytes(StandardCharsets.US_ASCII));
+            fos.write(intLe(16));
+            fos.write(shortLe((short) 1));
+            fos.write(shortLe((short) channels));
+            fos.write(intLe(sampleRate));
+            fos.write(intLe(byteRate));
+            fos.write(shortLe((short) blockAlign));
+            fos.write(shortLe((short) bits));
+            fos.write("data".getBytes(StandardCharsets.US_ASCII));
+            fos.write(intLe(dataLen));
+            fos.write(pcm);
+        }
+    }
+
+    private static byte[] intLe(int v) {
+        return new byte[]{(byte) (v & 0xFF), (byte) ((v >> 8) & 0xFF),
+                (byte) ((v >> 16) & 0xFF), (byte) ((v >> 24) & 0xFF)};
+    }
+
+    private static byte[] shortLe(short v) {
+        return new byte[]{(byte) (v & 0xFF), (byte) ((v >> 8) & 0xFF)};
+    }
+
+    private static String readAll(InputStream is) throws Exception {
+        if (is == null) return "";
+        StringBuilder sb = new StringBuilder();
+        try (BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = br.readLine()) != null) sb.append(line);
+        }
+        return sb.toString();
+    }
+}

@@ -1,0 +1,41 @@
+package com.mongoia.app;
+
+import android.opengl.GLSurfaceView;
+
+import javax.microedition.khronos.egl.EGLConfig;
+import javax.microedition.khronos.opengles.GL10;
+
+public class GLRenderer implements GLSurfaceView.Renderer {
+
+    @Override
+    public void onSurfaceCreated(GL10 gl, EGLConfig config) {
+        nativeInit();
+        android.util.Log.i("MongoIA", "onSurfaceCreated done");
+    }
+
+    @Override
+    public void onSurfaceChanged(GL10 gl, int width, int height) {
+        nativeResize(width, height);
+    }
+
+    private static int frames = 0;
+
+    @Override
+    public void onDrawFrame(GL10 gl) {
+        nativeDraw();
+        if (frames++ < 3) android.util.Log.i("MongoIA", "draw frame " + frames);
+    }
+
+    public static void setRecording(boolean on) {
+        nativeSetRecording(on ? 1.0f : 0.0f);
+    }
+
+    public static void setRecording(float level) {
+        nativeSetRecording(level);
+    }
+
+    private static native void nativeInit();
+    private static native void nativeSetRecording(float level);
+    private static native void nativeResize(int w, int h);
+    private static native void nativeDraw();
+}
