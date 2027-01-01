@@ -14,6 +14,8 @@ static float speaking = 0.0f;    /* 1 while the TTS is talking */
 static float smoothLevel = 0.0f;
 static float smoothSpeak = 0.0f;
 static float speakClock = 0.0f;
+static volatile float thinking = 0.0f;
+static float smoothThink = 0.0f;
 
 /* real spectrum: one 0..1 height per frequency band (fixed x positions, no scrolling),
    uploaded as a NSIG x 1 texture */
@@ -31,7 +33,7 @@ static GLuint quadVbo = 0;
 
 /* programs */
 static GLuint progWave = 0, progBlur = 0, progComp = 0;
-static GLint wPos = -1, wTime = -1, wLevel = -1, wSpeak = -1, wPx = -1, wSig = -1;
+static GLint wPos = -1, wTime = -1, wLevel = -1, wSpeak = -1, wPx = -1, wSig = -1, wThink = -1;
 static GLint bPos = -1, bTex = -1, bTexel = -1, bDir = -1;
 static GLint cPos = -1, cScene = -1, cBloom = -1, cRes = -1, cTime = -1;
 
@@ -55,6 +57,7 @@ static const char *FS_WAVE =
     "uniform float uLevel;\n"
     "uniform float uSpeak;\n"
     "uniform float uPx;\n"
+    "uniform float uThink;\n"
     "uniform sampler2D uSig;\n"
     "varying vec2 vUv;\n"
     "\n"
@@ -96,8 +99,8 @@ static const char *FS_WAVE =
     "    float idle = 0.011 * sin(p.x * (2.0 + 0.6 * j) + t * (0.85 + 0.22 * j) + j * 1.3)\n"
     "               + 0.006 * sin(p.x * (3.7 + 0.4 * j) - t * (1.15 + 0.18 * j) + j * 2.1)\n"
     "               + 0.003 * sin(p.x * (6.1 + 0.3 * j) + t * (1.6 + 0.1 * j) + j * 0.7);\n"
-    "    float y = sgn * (cy * (1.0 + s * 2.6 * env)\n"
-    "                   + s * (0.24 + 0.30 * w) * env\n"
+    "    float y = sgn * (cy * (1.0 + s * 1.15 * env)\n"
+    "                   + s * (0.10 + 0.13 * w) * env\n"
     "                   + idle * idleEnv);\n"
     "\n"
     "    float d = abs(p.y - y);\n"
@@ -109,6 +112,12 @@ static const char *FS_WAVE =
     "    vec3 glowCol = mix(vec3(0.08, 0.30, 0.95), vec3(0.36, 0.72, 1.00), w);\n"
     "    coreCol = mix(coreCol, vec3(0.88, 0.88, 1.00), uSpeak * 0.35);\n"
     "    glowCol = mix(glowCol, vec3(0.45, 0.42, 1.00), uSpeak * 0.55);\n"
+    "    /* while the model is thinking the palette drifts slowly through other colours */\n"
+    "    float hue = t * 0.13 + w * 0.22 + j * 0.05;\n"
+    "    vec3 thinkCore = 0.62 + 0.38 * cos(6.28318 * (hue + vec3(0.00, 0.33, 0.67)));\n"
+    "    vec3 thinkGlow = 0.55 + 0.45 * cos(6.28318 * (hue + 0.12 + vec3(0.00, 0.33, 0.67)));\n"
+    "    coreCol = mix(coreCol, thinkCore, uThink);\n"
+    "    glowCol = mix(glowCol, thinkGlow, uThink);\n"
     "\n"
     "    col += coreCol * core * (0.55 + 0.45 * w);\n"
     "    col += glowCol * glow * (0.45 + 0.55 * w) * (0.75 + 0.60 * drive);\n"
@@ -253,6 +262,7 @@ static void initGL(void) {
     wSpeak = glGetUniformLocation(progWave, "uSpeak");
     wPx = glGetUniformLocation(progWave, "uPx");
     wSig = glGetUniformLocation(progWave, "uSig");
+    wThink = glGetUniformLocation(progWave, "uThink");
 
     bPos = glGetAttribLocation(progBlur, "aPos");
     bTex = glGetUniformLocation(progBlur, "uTex");
@@ -348,6 +358,12 @@ Java_com_mongoia_app_GLRenderer_nativeSetSpectrum(JNIEnv *env, jobject thiz, jfl
 }
 
 JNIEXPORT void JNICALL
+Java_com_mongoia_app_GLRenderer_nativeSetThinking(JNIEnv *env, jobject thiz, jfloat v) {
+    (void)env; (void)thiz;
+    thinking = v > 0.0f ? 1.0f : 0.0f;
+}
+
+JNIEXPORT void JNICALL
 Java_com_mongoia_app_GLRenderer_nativeSetSpeaking(JNIEnv *env, jobject thiz, jfloat lv) {
     (void)env; (void)thiz;
     speaking = lv > 0.0f ? 1.0f : 0.0f;
@@ -390,6 +406,7 @@ Java_com_mongoia_app_GLRenderer_nativeDraw(JNIEnv *env, jobject thiz) {
 
     smoothLevel += (level - smoothLevel) * (level > smoothLevel ? 0.45f : 0.06f);
     smoothSpeak += (speaking - smoothSpeak) * (speaking > smoothSpeak ? 0.50f : 0.04f);
+    smoothThink += (thinking - smoothThink) * (thinking > smoothThink ? 0.07f : 0.05f);
     speakClock += 0.016f;
 
     /* spectrum: fast attack, slow release; the microphone only gives a level, so a
@@ -423,6 +440,7 @@ Java_com_mongoia_app_GLRenderer_nativeDraw(JNIEnv *env, jobject thiz) {
     glUniform1f(wTime, timeS);
     glUniform1f(wLevel, smoothLevel);
     glUniform1f(wSpeak, talk);
+    glUniform1f(wThink, smoothThink);
     glUniform1f(wPx, 2.0f / (float)sceneH);
     glActiveTexture(GL_TEXTURE0);
     uploadSignal();

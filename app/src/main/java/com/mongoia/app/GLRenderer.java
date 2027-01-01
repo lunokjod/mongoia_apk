@@ -39,6 +39,11 @@ public class GLRenderer implements GLSurfaceView.Renderer {
         nativeSetSpeaking(level);
     }
 
+    /** true while the model is thinking (the palette drifts through other colours) */
+    public static void setThinking(float level) {
+        nativeSetThinking(level);
+    }
+
     /** real spectrum: one 0..1 height per frequency band (from the FFT of the audio played) */
     public static void setSpectrum(float[] bands) {
         nativeSetSpectrum(bands);
@@ -48,6 +53,7 @@ public class GLRenderer implements GLSurfaceView.Renderer {
     private static native void nativeSetRecording(float level);
     private static native void nativeSetSpeaking(float level);
     private static native void nativeSetSpectrum(float[] bands);
+    private static native void nativeSetThinking(float level);
     private static native void nativeResize(int w, int h);
     private static native void nativeDraw();
 }

@@ -571,6 +571,7 @@ public class MainActivity extends Activity {
         appendQuestion(q);
 
         resetSpeech();
+        setThinkingGL(1f);
         fetchLocation();
         DeepSeekClient.ask(this, q, fromVoice, locationStr, new DeepSeekClient.Callback() {
             @Override
@@ -589,6 +590,7 @@ public class MainActivity extends Activity {
             @Override
             public void onResult(String text) {
                 runOnUiThread(() -> {
+                    setThinkingGL(0f);
                     endStreamAnswer(text);
                     feedSpeech(text);
                     drainSpeech(true);
@@ -598,6 +600,7 @@ public class MainActivity extends Activity {
             @Override
             public void onError(String message) {
                 runOnUiThread(() -> {
+                    setThinkingGL(0f);
                     clearStreamAnswer();
                     resetSpeech();
                     appendLog(getString(R.string.error_prefix) + message);
@@ -621,6 +624,11 @@ public class MainActivity extends Activity {
     /* the waveform reacts while the assistant talks */
     private void setSpeakingGL(final float level) {
         if (surface != null) surface.queueEvent(() -> GLRenderer.setSpeaking(level));
+    }
+
+    /* the palette drifts while the model is thinking */
+    private void setThinkingGL(final float level) {
+        if (surface != null) surface.queueEvent(() -> GLRenderer.setThinking(level));
     }
 
     private void speechFinished() {
