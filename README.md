@@ -102,6 +102,12 @@ Voice assistant with a 3D figure at the centre, speech transcription (STT), Deep
 - `launchMode="singleTask"`: coming back to the Home app resumes the same instance, so the conversation is kept. Apps opened from the tools are started with `FLAG_ACTIVITY_NEW_TASK`, i.e. in their own task.
 - Back does nothing while MongoIA is the default Home app (`onBackPressed()` checks the resolved `MAIN`/`HOME` activity, which needs the `HOME` entry in `<queries>`).
 
+### New conversation
+- The **Back gesture starts a new session**: the current session is closed (already saved), the chat log is cleared and the next message opens a new session. When MongoIA is not the Home app, Back also leaves the app (as before).
+- The assistant's own `accessibility_action(back)` is not taken for that gesture: `MongoAccessibilityService.noteSelfBack()` marks it and `onBackPressed()` ignores it for one second.
+- Accessibility detection (`DeviceAccess.isAccessibilityEnabled`): the `AccessibilityManager` service list comes back empty while a UiAutomation (uiautomator/adb) is connected and right after the service is re-enabled, so the secure setting (`enabled_accessibility_services` + `accessibility_enabled`) is checked first; the service list and `MongoAccessibilityService.isRunning()` are the fallbacks. When the option is enabled but the service is not connected yet, the tools wait up to 1.5 s and, if it is still down, answer "enabled but not connected" instead of "disabled".
+- Reinstalling the APK (`adb install -r`) or force-stopping the app leaves the accessibility service in the system's *crashed* state: it has to be switched off and on again in Settings > Accessibility.
+
 ### Other
 - `usesCleartextTraffic="false"`.
 - Permissions: INTERNET, RECORD_AUDIO, ACCESS_FINE_LOCATION, ACCESS_COARSE_LOCATION, MODIFY_AUDIO_SETTINGS, WRITE_SETTINGS, READ_EXTERNAL_STORAGE (≤32), READ_MEDIA_IMAGES.

@@ -17,7 +17,10 @@ public final class DeviceAccess {
     private DeviceAccess() {}
 
     public static boolean isAccessibilityEnabled(Context ctx) {
-        /* source of truth: the system list of enabled services */
+        /* the list from AccessibilityManager comes back empty while another automation service
+           (uiautomator, adb) is connected and right after the service is re-enabled, so the
+           secure setting is checked first */
+        if (listedInSettings(ctx)) return true;
         boolean systemSaysEnabled = false;
         boolean systemAnswered = false;
         try {
@@ -56,6 +59,23 @@ public final class DeviceAccess {
         if (systemAnswered) return false;
         /* fallback: if the service is connected in this process, it is active */
         return MongoAccessibilityService.isRunning();
+    }
+
+    /* Our service appears in enabled_accessibility_services with accessibility switched on */
+    private static boolean listedInSettings(Context ctx) {
+        try {
+            String flat = Settings.Secure.getString(ctx.getContentResolver(),
+                    "enabled_accessibility_services");
+            if (flat == null || flat.isEmpty()) return false;
+            if (Settings.Secure.getInt(ctx.getContentResolver(), "accessibility_enabled", 0) == 0) return false;
+            ComponentName cn = new ComponentName(ctx, MongoAccessibilityService.class);
+            String full = cn.flattenToString();
+            String shortId = cn.flattenToShortString();
+            for (String part : flat.split(":")) {
+                if (part.equalsIgnoreCase(full) || part.equalsIgnoreCase(shortId)) return true;
+            }
+        } catch (Exception ignored) {}
+        return false;
     }
 
     public static boolean isNotificationAccessEnabled(Context ctx) {

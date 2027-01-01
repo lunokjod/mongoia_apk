@@ -11,9 +11,26 @@ import android.view.accessibility.AccessibilityEvent;
 public class MongoAccessibilityService extends AccessibilityService {
 
     private static volatile MongoAccessibilityService instance;
+    private static volatile long selfBackAt;
 
     public static MongoAccessibilityService get() {
         return instance;
+    }
+
+    /** Marks a BACK performed by the assistant itself (not a user gesture). */
+    static void noteSelfBack() {
+        selfBackAt = android.os.SystemClock.elapsedRealtime();
+    }
+
+    /** true if the assistant itself pressed BACK less than a second ago. */
+    static boolean isSelfBack() {
+        long at = selfBackAt;
+        if (at == 0) return false;
+        if (android.os.SystemClock.elapsedRealtime() - at > 1000) {
+            selfBackAt = 0;
+            return false;
+        }
+        return true;
     }
 
     public static boolean isRunning() {

@@ -892,6 +892,22 @@ public final class PhoneTools {
                 + "You can open the screen with open_settings(page=\"accessibility\") so the user can enable it.";
     }
 
+    /* The service instance may take a moment to connect after the option is enabled */
+    private static MongoAccessibilityService accessibilityService() {
+        for (int i = 0; i < 10; i++) {
+            MongoAccessibilityService svc = MongoAccessibilityService.get();
+            if (svc != null) return svc;
+            try { Thread.sleep(150); } catch (InterruptedException e) { break; }
+        }
+        return MongoAccessibilityService.get();
+    }
+
+    private static String accessibilityNotConnectedMessage() {
+        return "MongoIA's ACCESSIBILITY option is ENABLED but the service is not connected right now, "
+                + "so I cannot control the phone yet. Turn the option off and on again (" + A11Y_ENABLE_HOWTO
+                + ") and try again.";
+    }
+
     private static String notificationsDisabledMessage() {
         return "MongoIA's NOTIFICATION ACCESS option is DISABLED, so I cannot read or clear "
                 + "notifications. To enable it: " + NOTIF_ENABLE_HOWTO + ". "
@@ -916,8 +932,8 @@ public final class PhoneTools {
 
     private static String accessibilityAction(Context ctx, JSONObject args) {
         if (!DeviceAccess.isAccessibilityEnabled(ctx)) return accessibilityDisabledMessage();
-        MongoAccessibilityService svc = MongoAccessibilityService.get();
-        if (svc == null) return accessibilityDisabledMessage();
+        MongoAccessibilityService svc = accessibilityService();
+        if (svc == null) return accessibilityNotConnectedMessage();
         String action = args.optString("action", "").toLowerCase(Locale.ROOT);
         int code;
         switch (action) {
@@ -942,14 +958,16 @@ public final class PhoneTools {
                 return "Error: unknown action '" + action + "'. Actions: back, home, recents, notifications, "
                         + "quick_settings, lock_screen, screenshot, power_dialog, split_screen.";
         }
+        /* our own back must not be taken for the user's "new conversation" gesture */
+        if (code == AccessibilityService.GLOBAL_ACTION_BACK) MongoAccessibilityService.noteSelfBack();
         boolean ok = svc.performGlobalAction(code);
         return ok ? "Action done: " + action : "Could not perform the action: " + action;
     }
 
     private static String inspectScreen(Context ctx, JSONObject args) {
         if (!DeviceAccess.isAccessibilityEnabled(ctx)) return accessibilityDisabledMessage();
-        MongoAccessibilityService svc = MongoAccessibilityService.get();
-        if (svc == null) return accessibilityDisabledMessage();
+        MongoAccessibilityService svc = accessibilityService();
+        if (svc == null) return accessibilityNotConnectedMessage();
         try {
             AccessibilityNodeInfo root = svc.getRootInActiveWindow();
             if (root == null) return "Cannot read the current screen (no active window).";
@@ -996,8 +1014,8 @@ public final class PhoneTools {
 
     private static String tapText(Context ctx, JSONObject args) {
         if (!DeviceAccess.isAccessibilityEnabled(ctx)) return accessibilityDisabledMessage();
-        MongoAccessibilityService svc = MongoAccessibilityService.get();
-        if (svc == null) return accessibilityDisabledMessage();
+        MongoAccessibilityService svc = accessibilityService();
+        if (svc == null) return accessibilityNotConnectedMessage();
         String query = args.optString("text", "").trim();
         if (query.isEmpty()) return "Error: the element text is required.";
         try {
@@ -1045,8 +1063,8 @@ public final class PhoneTools {
 
     private static String tapXy(Context ctx, JSONObject args) {
         if (!DeviceAccess.isAccessibilityEnabled(ctx)) return accessibilityDisabledMessage();
-        MongoAccessibilityService svc = MongoAccessibilityService.get();
-        if (svc == null) return accessibilityDisabledMessage();
+        MongoAccessibilityService svc = accessibilityService();
+        if (svc == null) return accessibilityNotConnectedMessage();
         int x = args.optInt("x", -1);
         int y = args.optInt("y", -1);
         if (x < 0 || y < 0) return "Error: invalid coordinates.";
@@ -1109,8 +1127,8 @@ public final class PhoneTools {
 
     private static String typeText(Context ctx, JSONObject args) {
         if (!DeviceAccess.isAccessibilityEnabled(ctx)) return accessibilityDisabledMessage();
-        MongoAccessibilityService svc = MongoAccessibilityService.get();
-        if (svc == null) return accessibilityDisabledMessage();
+        MongoAccessibilityService svc = accessibilityService();
+        if (svc == null) return accessibilityNotConnectedMessage();
         String text = args.optString("text", "");
         String field = args.optString("field", "").trim();
         boolean append = args.has("replace") && !args.optBoolean("replace", true);
@@ -1158,8 +1176,8 @@ public final class PhoneTools {
 
     private static String pressKey(Context ctx, JSONObject args) {
         if (!DeviceAccess.isAccessibilityEnabled(ctx)) return accessibilityDisabledMessage();
-        MongoAccessibilityService svc = MongoAccessibilityService.get();
-        if (svc == null) return accessibilityDisabledMessage();
+        MongoAccessibilityService svc = accessibilityService();
+        if (svc == null) return accessibilityNotConnectedMessage();
         String key = args.optString("key", "").toLowerCase(Locale.ROOT);
         try {
             if ("back".equals(key) || "home".equals(key) || "recents".equals(key)) {

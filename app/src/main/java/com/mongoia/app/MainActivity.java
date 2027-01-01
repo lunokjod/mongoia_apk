@@ -898,11 +898,23 @@ public class MainActivity extends Activity {
         surface.onResume();
     }
 
-    /* When MongoIA is the default Home app, Back must not leave it (there is nothing behind) */
+    /* Back = new conversation: the session is reset and the chat log is cleared */
     @Override
     public void onBackPressed() {
-        if (isDefaultHome()) return;
-        super.onBackPressed();
+        /* the assistant's own global "back" tool call is not the new-conversation gesture */
+        if (!MongoAccessibilityService.isSelfBack()) startNewSession();
+        /* when MongoIA is the default Home app there is nothing behind: stay on the new session */
+        if (!isDefaultHome()) super.onBackPressed();
+    }
+
+    private void startNewSession() {
+        android.util.Log.i("MongoIA", "new session");
+        DeepSeekClient.resetHistory();
+        resetSpeech();
+        cancelRecording();
+        logContent.clear();
+        streamStart = -1;
+        refreshLog();
     }
 
     private boolean isDefaultHome() {
