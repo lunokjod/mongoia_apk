@@ -16,6 +16,8 @@ static float smoothSpeak = 0.0f;
 static float speakClock = 0.0f;
 static volatile float thinking = 0.0f;
 static float smoothThink = 0.0f;
+static volatile float listening = 0.0f;
+static float smoothListen = 0.0f;
 
 /* real spectrum: one 0..1 height per frequency band (fixed x positions, no scrolling),
    uploaded as a NSIG x 1 texture */
@@ -33,7 +35,7 @@ static GLuint quadVbo = 0;
 
 /* programs */
 static GLuint progWave = 0, progBlur = 0, progComp = 0;
-static GLint wPos = -1, wTime = -1, wLevel = -1, wSpeak = -1, wPx = -1, wSig = -1, wThink = -1, wRes = -1;
+static GLint wPos = -1, wTime = -1, wLevel = -1, wSpeak = -1, wPx = -1, wSig = -1, wThink = -1, wRes = -1, wListen = -1;
 static GLint bPos = -1, bTex = -1, bTexel = -1, bDir = -1;
 static GLint cPos = -1, cScene = -1, cBloom = -1, cRes = -1, cTime = -1;
 
@@ -57,6 +59,7 @@ static const char *FS_WAVE =
     "uniform float uLevel;\n"
     "uniform float uSpeak;\n"
     "uniform float uThink;\n"
+    "uniform float uListen;\n"
     "uniform float uPx;\n"
     "uniform vec2 uRes;\n"
     "uniform sampler2D uSig;\n"
@@ -77,7 +80,8 @@ static const char *FS_WAVE =
     "    env = smoothstep(0.5, 0.41, ax);\n"
     "    env *= env;\n"
     "  }\n"
-    "  float idleEnv = 1.0 - smoothstep(0.88, 1.0, ax);\n"
+    "  /* no fade at the tips: the idle wave runs right to the edges of the screen */\n"
+    "  float idleEnv = 1.0;\n"
     "\n"
     "  vec3 col = vec3(0.0);\n"
     "  for (int i = 0; i < 9; i++) {\n"
@@ -101,13 +105,15 @@ static const char *FS_WAVE =
     "    float idle = 0.0238 * sin(p.x * (2.0 + 0.6 * j) + t * (0.85 + 0.22 * j) + j * 1.3)\n"
     "               + 0.0130 * sin(p.x * (3.7 + 0.4 * j) - t * (1.15 + 0.18 * j) + j * 2.1)\n"
     "               + 0.0065 * sin(p.x * (6.1 + 0.3 * j) + t * (1.60 + 0.10 * j) + j * 0.7);\n"
-    "    /* while the model is thinking the lines get restless */\n"
-    "    float restless = (sin(p.x * 37.0 + t * 23.0 + j * 3.1)\n"
-    "                    + sin(p.x * 61.0 - t * 17.0 + j * 1.7)) * 0.5 * 0.012 * uThink;\n"
+    "    /* while the model is thinking the lines roll in long, tall waves */\n"
+    "    float restless = (sin(p.x * 3.4 + t * 2.1 + j * 0.9)\n"
+    "                    + 0.55 * sin(p.x * 6.1 - t * 2.8 + j * 1.7)) * 0.5 * 0.12 * uThink;\n"
+    "    /* while the microphone is recording the band breathes so the user knows to speak */\n"
+    "    float breathe = 1.0 + 0.85 * uListen * (0.5 + 0.5 * sin(t * 5.0));\n"
     "\n"
-    "    float y = sgn * (cy * (1.0 + s * 1.15 * env)\n"
-    "                   + s * (0.217 + 0.282 * w) * env\n"
-    "                   + idle * idleEnv\n"
+    "    float y = sgn * (cy * (1.0 + s * 1.15 * env) * breathe\n"
+    "                   + s * (0.217 + 0.282 * w) * env * breathe\n"
+    "                   + idle * idleEnv * breathe\n"
     "                   + restless * idleEnv);\n"
     "\n"
     "    float d = abs(p.y - y);\n"
@@ -122,6 +128,9 @@ static const char *FS_WAVE =
     "    /* while the model is thinking the lines drift towards pure white */\n"
     "    coreCol = mix(coreCol, vec3(1.0, 1.0, 1.0), uThink);\n"
     "    glowCol = mix(glowCol, vec3(1.0, 1.0, 1.0), uThink * 0.85);\n"
+    "    /* recording: a brighter cyan-white so the listening state is obvious */\n"
+    "    coreCol = mix(coreCol, vec3(0.80, 1.00, 1.00), uListen * 0.65);\n"
+    "    glowCol = mix(glowCol, vec3(0.25, 0.95, 1.00), uListen * 0.80);\n"
     "\n"
     "    col += coreCol * core * (0.55 + 0.45 * w);\n"
     "    col += glowCol * glow * (0.45 + 0.55 * w) * (0.75 + 0.60 * drive);\n"
@@ -268,6 +277,7 @@ static void initGL(void) {
     wSig = glGetUniformLocation(progWave, "uSig");
     wThink = glGetUniformLocation(progWave, "uThink");
     wRes = glGetUniformLocation(progWave, "uRes");
+    wListen = glGetUniformLocation(progWave, "uListen");
 
     bPos = glGetAttribLocation(progBlur, "aPos");
     bTex = glGetUniformLocation(progBlur, "uTex");
@@ -363,6 +373,12 @@ Java_com_mongoia_app_GLRenderer_nativeSetSpectrum(JNIEnv *env, jobject thiz, jfl
 }
 
 JNIEXPORT void JNICALL
+Java_com_mongoia_app_GLRenderer_nativeSetListening(JNIEnv *env, jobject thiz, jfloat v) {
+    (void)env; (void)thiz;
+    listening = v > 0.0f ? 1.0f : 0.0f;
+}
+
+JNIEXPORT void JNICALL
 Java_com_mongoia_app_GLRenderer_nativeSetThinking(JNIEnv *env, jobject thiz, jfloat v) {
     (void)env; (void)thiz;
     thinking = v > 0.0f ? 1.0f : 0.0f;
@@ -412,6 +428,7 @@ Java_com_mongoia_app_GLRenderer_nativeDraw(JNIEnv *env, jobject thiz) {
     smoothLevel += (level - smoothLevel) * (level > smoothLevel ? 0.45f : 0.06f);
     smoothSpeak += (speaking - smoothSpeak) * (speaking > smoothSpeak ? 0.50f : 0.04f);
     smoothThink += (thinking - smoothThink) * (thinking > smoothThink ? 0.07f : 0.05f);
+    smoothListen += (listening - smoothListen) * (listening > smoothListen ? 0.25f : 0.08f);
     speakClock += 0.016f;
 
     /* spectrum: fast attack, slow release; the microphone only gives a level, so a
@@ -446,6 +463,7 @@ Java_com_mongoia_app_GLRenderer_nativeDraw(JNIEnv *env, jobject thiz) {
     glUniform1f(wLevel, smoothLevel);
     glUniform1f(wSpeak, talk);
     glUniform1f(wThink, smoothThink);
+    glUniform1f(wListen, smoothListen);
     glUniform1f(wPx, 2.0f / (float)sceneW);
     glUniform2f(wRes, (float)sceneW, (float)sceneH);
     glActiveTexture(GL_TEXTURE0);

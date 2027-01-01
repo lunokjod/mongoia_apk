@@ -189,6 +189,9 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         inLp.setMargins(0, 0, dp(44), 0);
         inputBox.addView(input, inLp);
+        /* holding on the text box also records (a short tap still focuses and types) */
+        inputBox.setOnTouchListener(recordOnLog);
+        input.setOnTouchListener(recordOnLog);
 
         ImageButton sendBtn = new ImageButton(this);
         sendBtn.setImageResource(android.R.drawable.ic_menu_send);
@@ -600,7 +603,7 @@ public class MainActivity extends Activity {
         logContent.append('\n');
         int start = logContent.length();
         logContent.append(q);
-        logContent.setSpan(new android.text.style.ForegroundColorSpan(Color.parseColor("#888888")),
+        logContent.setSpan(new android.text.style.ForegroundColorSpan(Color.parseColor("#FFD54F")),
                 start, logContent.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         logContent.append('\n');
         refreshLog();
@@ -854,6 +857,8 @@ public class MainActivity extends Activity {
 
         listening = true;
         logSttState("start lang=" + lang);
+        /* the lines come alive so the user knows they can speak */
+        if (surface != null) surface.queueEvent(() -> GLRenderer.setListening(true));
         try {
             recognizer.startListening(intent);
         } catch (Exception e) {
@@ -869,7 +874,12 @@ public class MainActivity extends Activity {
 
     private void endListening() {
         listening = false;
-        if (surface != null) surface.queueEvent(() -> GLRenderer.setRecording(0f));
+        if (surface != null) {
+            surface.queueEvent(() -> {
+                GLRenderer.setListening(false);
+                GLRenderer.setRecording(0f);
+            });
+        }
     }
 
     private void destroyRecognizer() {
@@ -930,7 +940,9 @@ public class MainActivity extends Activity {
      * With consume=false the events keep flowing to the ScrollView so it can scroll.
      */
     private View.OnTouchListener holdToRecordListener(final boolean consume) {
-        final int slop = android.view.ViewConfiguration.get(this).getScaledTouchSlop();
+        /* a generous slop: a finger resting on the glass jitters, and we must not cancel
+           the recording (or the long press) for that */
+        final int slop = android.view.ViewConfiguration.get(this).getScaledTouchSlop() * 3;
         final boolean[] scrolling = {false};
         final boolean[] recording = {false};
         final float[] down = new float[2];

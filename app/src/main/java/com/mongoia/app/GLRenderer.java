@@ -39,6 +39,11 @@ public class GLRenderer implements GLSurfaceView.Renderer {
         nativeSetSpeaking(level);
     }
 
+    /** true while the microphone is recording (the lines show the listening state) */
+    public static void setListening(boolean on) {
+        nativeSetListening(on ? 1f : 0f);
+    }
+
     /** true while the model is thinking (the palette drifts through other colours) */
     public static void setThinking(float level) {
         nativeSetThinking(level);
@@ -54,6 +59,7 @@ public class GLRenderer implements GLSurfaceView.Renderer {
     private static native void nativeSetSpeaking(float level);
     private static native void nativeSetSpectrum(float[] bands);
     private static native void nativeSetThinking(float level);
+    private static native void nativeSetListening(float level);
     private static native void nativeResize(int w, int h);
     private static native void nativeDraw();
 }
