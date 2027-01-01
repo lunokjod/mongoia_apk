@@ -56,15 +56,23 @@ public final class Sessions {
         pendingResumeId = null;
     }
 
-    /** Stores the turn in its session: first-message title and date, last-message date, file. */
-    public static void commit(Context ctx, Session s, JSONArray messages, String firstPrompt) {
+    /**
+     * Stores the turn in its session: date of the first message, date of the last one and the
+     * file. The title is the one synthesized by the model (conversation_title) when it came
+     * with the first answer; otherwise the first user message is used.
+     */
+    public static void commit(Context ctx, Session s, JSONArray messages, String firstPrompt,
+                              String synthesizedTitle) {
         long now = System.currentTimeMillis();
         if (s.id.isEmpty()) {
             s.id = String.valueOf(now);
             s.created = now;
         }
         s.messages = messages;
-        if (s.title.isEmpty()) s.title = title(firstPrompt);
+        if (s.title.isEmpty()) {
+            String t = synthesizedTitle == null ? "" : synthesizedTitle.replaceAll("\\s+", " ").trim();
+            s.title = t.isEmpty() ? title(firstPrompt) : limit(t);
+        }
         s.updated = now;
         save(ctx, s);
     }
@@ -173,7 +181,10 @@ public final class Sessions {
     }
 
     private static String title(String prompt) {
-        String t = prompt == null ? "" : prompt.replaceAll("\\s+", " ").trim();
+        return limit(prompt == null ? "" : prompt.replaceAll("\\s+", " ").trim());
+    }
+
+    private static String limit(String t) {
         if (t.length() > TITLE_MAX) t = t.substring(0, TITLE_MAX - 1).trim() + "…";
         return t;
     }

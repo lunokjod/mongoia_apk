@@ -31,6 +31,8 @@ public final class DeepSeekClient {
     private static final String CHAT_ENDPOINT = "https://api.deepseek.com/chat/completions";
     private static final String TTS_ENDPOINT = "https://api.deepseek.com/v1/tools/tts";
     private static final String ASR_ENDPOINT = "https://api.deepseek.com/v1/tools/asr";
+    private static final String SEARCH_ENDPOINT = "https://api.deepseek.com/v1/tools/search";
+    private static final String FETCH_ENDPOINT = "https://api.deepseek.com/v1/tools/fetch";
     private static final String MODEL = "deepseek-flash";
 
     private static final ExecutorService POOL = Executors.newSingleThreadExecutor();
@@ -59,7 +61,8 @@ public final class DeepSeekClient {
     private static final String SYSTEM_PROMPT =
             "You are a helpful assistant. ALWAYS answer in a single short sentence, in the language "
             + "indicated below (the one chosen in the app Settings). "
-            + "Every message carries an origin tag: if it is 'audio (transcribed voice)' the user is speaking to you "
+            + "Every user message is preceded by a 'latest_reminder' entry with the date, weekday, location, "
+            + "platform and language, and carries an origin tag: if it is 'audio (transcribed voice)' the user is speaking to you "
             + "and your answer will be read aloud (make it natural to listen to); if it is 'text typed in the box' "
             + "the user is writing (you may use text formatting). "
             + "You can control the user's phone with tools. At first you only have search_tool, which searches the "
@@ -76,6 +79,7 @@ public final class DeepSeekClient {
             + "access, permissions), explain to the user which option it is, what it is for and how to enable it. "
             + "If the user asks which options or permissions you have enabled, use get_accessibility_status "
             + "(first via search_tool). After running the tools, briefly confirm the result. "
+            + "You can also search the web (web_search) and read a web page (web_fetch) with search_tool. "
             + "The previous chat sessions are kept on the phone: with search_tool you can load list_sessions "
             + "(id, title, first and last date), search_sessions (find text in the history), read_session "
             + "(read a whole conversation; it also resumes it, so the following messages go on in that session) "
@@ -108,6 +112,48 @@ public final class DeepSeekClient {
                 + "Write your answer to the user ALWAYS in " + name + ", even if the question, the "
                 + "tool results or the tool arguments are in another language. Do not switch language "
                 + "on your own and do not answer in English unless " + name + " is English.";
+    }
+
+    /* Weekdays and language names for latest_reminder, per Settings language code
+       (https://api-docs.deepseek.com/guides/latest_reminder/) */
+    private static final String[] REMINDER_CODES = {"ca", "es", "en", "fr", "it", "pt", "de"};
+    private static final String[] REMINDER_LANGS = {
+            "català", "español", "English", "français", "italiano", "português", "Deutsch"};
+    private static final String[][] REMINDER_DAYS = {
+            {"dilluns", "lunes", "Monday", "lundi", "lunedì", "segunda-feira", "Montag"},
+            {"dimarts", "martes", "Tuesday", "mardi", "martedì", "terça-feira", "Dienstag"},
+            {"dimecres", "miércoles", "Wednesday", "mercredi", "mercoledì", "quarta-feira", "Mittwoch"},
+            {"dijous", "jueves", "Thursday", "jeudi", "giovedì", "quinta-feira", "Donnerstag"},
+            {"divendres", "viernes", "Friday", "vendredi", "venerdì", "sexta-feira", "Freitag"},
+            {"dissabte", "sábado", "Saturday", "samedi", "sabato", "sábado", "Samstag"},
+            {"diumenge", "domingo", "Sunday", "dimanche", "domenica", "domingo", "Sonntag"}};
+
+    private static int languageIndex(String code) {
+        String lc = code == null ? "" : code.toLowerCase(java.util.Locale.ROOT);
+        for (int i = 0; i < REMINDER_CODES.length; i++) {
+            if (lc.startsWith(REMINDER_CODES[i])) return i;
+        }
+        return 2; /* English */
+    }
+
+    /**
+     * "date,weekday,location,platform,language" for the latest_reminder message that goes
+     * right before the user message (date, GPS and language from the app Settings).
+     */
+    private static String latestReminder(Context ctx, String location) {
+        String code = ctx.getSharedPreferences("mongoia", Context.MODE_PRIVATE)
+                .getString("lang", "ca-ES");
+        int li = languageIndex(code);
+        java.util.Calendar cal = java.util.Calendar.getInstance();
+        int dayIdx = (cal.get(java.util.Calendar.DAY_OF_WEEK) + 5) % 7; /* Monday = 0 */
+        String date = new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+                .format(cal.getTime());
+        /* the field may contain commas, but spaces keep it unambiguous */
+        String loc = location == null ? "" : location.replace(',', ' ').replaceAll("\\s+", " ").trim();
+        /* the API expects the weekday capitalised ("Divendres", as in its example "Monday") */
+        String weekday = REMINDER_DAYS[dayIdx][li];
+        weekday = Character.toUpperCase(weekday.charAt(0)) + weekday.substring(1);
+        return date + "," + weekday + "," + loc + ",App," + REMINDER_LANGS[li];
     }
 
     private static String voiceId(Context ctx) {
@@ -150,11 +196,11 @@ public final class DeepSeekClient {
                     }
                 }
 
-                String now = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm",
+                String now = new java.text.SimpleDateFormat("HH:mm",
                         java.util.Locale.getDefault()).format(new java.util.Date());
+                /* date, weekday, location, platform and language travel in the latest_reminder */
                 String meta = "[time: " + now + " | origin: "
                         + (fromVoice ? "audio (transcribed voice)" : "text typed in the box")
-                        + (location != null && !location.isEmpty() ? " | location: " + location : "")
                         + "]";
                 if (fromVoice) {
                     meta += " [mode: voice — answer to be listened to, no lists or symbols]";
@@ -162,21 +208,32 @@ public final class DeepSeekClient {
                     meta += " [mode: text — you may use text formatting]";
                 }
 
+                JSONObject reminder = new JSONObject();
+                reminder.put("role", "latest_reminder");
+                reminder.put("content", latestReminder(appCtx, location));
+                messages.put(reminder);
+
                 JSONObject user = new JSONObject();
                 user.put("role", "user");
                 user.put("content", meta + "\n" + prompt);
                 messages.put(user);
 
-                String reply = runToolLoop(key, appCtx, messages, cb);
+                /* the conversation title is only asked on the first request of a session
+                   (https://api-docs.deepseek.com/guides/conversation_title/) */
+                boolean wantTitle;
+                synchronized (session) {
+                    wantTitle = session.title.isEmpty();
+                }
+                ChatOutcome outcome = runToolLoop(key, appCtx, messages, wantTitle, cb);
 
                 /* save the whole turn (question, tool calls and answer) into the session */
                 JSONArray next = new JSONArray();
                 for (int i = 1; i < messages.length(); i++) next.put(messages.get(i));
-                Sessions.commit(appCtx, session, next, prompt);
+                Sessions.commit(appCtx, session, next, prompt, outcome.title);
                 /* read_session switches the conversation to the session it has read */
                 Sessions.applyPendingResume(appCtx);
 
-                cb.onResult(reply);
+                cb.onResult(outcome.reply);
             } catch (Exception e) {
                 cb.onError(e.getClass().getSimpleName() + ": " + e.getMessage());
             }
@@ -188,8 +245,14 @@ public final class DeepSeekClient {
      * tools), emits the partial text, runs the tool calls returned by the model and sends the
      * result back until the model gives a text answer.
      */
-    private static String runToolLoop(String key, Context ctx, JSONArray messages, Callback cb)
-            throws Exception {
+    private static final class ChatOutcome {
+        String reply = "";
+        String title = "";
+    }
+
+    private static ChatOutcome runToolLoop(String key, Context ctx, JSONArray messages,
+                                           boolean wantTitle, Callback cb) throws Exception {
+        ChatOutcome outcome = new ChatOutcome();
         for (int round = 0; round <= MAX_TOOL_ROUNDS; round++) {
             JSONObject body = new JSONObject();
             body.put("model", MODEL);
@@ -197,8 +260,11 @@ public final class DeepSeekClient {
             body.put("stream", true);
             body.put("thinking", new JSONObject().put("type", "disabled"));
             body.put("tools", PhoneTools.toolsForRequest(ctx));
+            /* title only on the very first request of the conversation */
+            if (wantTitle && round == 0) body.put("title", new JSONObject().put("enabled", true));
 
             RoundResult r = streamRound(CHAT_ENDPOINT, key, body, cb);
+            if (outcome.title.isEmpty() && !r.title.isEmpty()) outcome.title = r.title;
 
             JSONObject asst = new JSONObject();
             asst.put("role", "assistant");
@@ -207,7 +273,8 @@ public final class DeepSeekClient {
 
             if (r.toolCalls.length() == 0) {
                 messages.put(asst);
-                return r.content;
+                outcome.reply = r.content;
+                return outcome;
             }
             if (round == MAX_TOOL_ROUNDS) {
                 throw new Exception("Too many consecutive tool calls");
@@ -245,6 +312,7 @@ public final class DeepSeekClient {
     private static final class RoundResult {
         String content = "";
         String reasoning = "";
+        String title = "";
         JSONArray toolCalls = new JSONArray();
     }
 
@@ -253,6 +321,7 @@ public final class DeepSeekClient {
             throws Exception {
         StringBuilder content = new StringBuilder();
         StringBuilder reasoning = new StringBuilder();
+        String title = "";
         java.util.Map<Integer, ToolCallAcc> accs = new java.util.TreeMap<>();
         HttpURLConnection conn = null;
         try {
@@ -302,6 +371,10 @@ public final class DeepSeekClient {
                     String rc = delta.optString("reasoning_content", "");
                     if (!rc.isEmpty() && !"null".equals(rc)) reasoning.append(rc);
 
+                    /* synthesized conversation title (last chunk of the stream) */
+                    String ti = delta.optString("title", "");
+                    if (!ti.isEmpty() && !"null".equals(ti)) title = ti;
+
                     JSONArray tcs = delta.optJSONArray("tool_calls");
                     if (tcs != null) {
                         for (int i = 0; i < tcs.length(); i++) {
@@ -333,6 +406,7 @@ public final class DeepSeekClient {
         RoundResult r = new RoundResult();
         r.content = content.toString();
         r.reasoning = reasoning.toString();
+        r.title = title;
         for (ToolCallAcc acc : accs.values()) {
             JSONObject fn = new JSONObject();
             fn.put("name", acc.name.toString());
@@ -344,6 +418,133 @@ public final class DeepSeekClient {
             r.toolCalls.put(tc);
         }
         return r;
+    }
+
+    /* ------------------------- WEB SEARCH / FETCH ------------------------- */
+
+    /**
+     * DeepSeek Search API (https://api-docs.deepseek.com/guides/search/): ranked web results
+     * with title, url, summary and, when asked, the page content.
+     */
+    public static String webSearch(Context ctx, String query, int count, boolean needContent,
+                                   String oriQuestion) throws Exception {
+        String key = apiKey(ctx);
+        if (key == null || key.isEmpty()) throw new Exception("DeepSeek API key is missing");
+        if (query == null || query.trim().isEmpty()) throw new Exception("empty query");
+        if (count < 1) count = 5;
+        if (count > 10) count = 10;
+
+        JSONObject body = new JSONObject();
+        body.put("type", "text");
+        body.put("query", query.trim());
+        body.put("count", count);
+        body.put("need_content", needContent);
+        if (oriQuestion != null && !oriQuestion.trim().isEmpty()) {
+            body.put("ori_question", oriQuestion.trim());
+        }
+
+        HttpURLConnection conn = null;
+        try {
+            byte[] payload = body.toString().getBytes(StandardCharsets.UTF_8);
+            conn = (HttpURLConnection) new URL(SEARCH_ENDPOINT).openConnection();
+            conn.setRequestMethod("POST");
+            conn.setRequestProperty("Content-Type", "application/json");
+            conn.setRequestProperty("Authorization", "Bearer " + key);
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(60000);
+            conn.setDoOutput(true);
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(payload);
+            }
+            int code = conn.getResponseCode();
+            String resp = readAll(code >= 200 && code < 300
+                    ? conn.getInputStream() : conn.getErrorStream());
+            if (code < 200 || code >= 300) throw new Exception("HTTP " + code + ": " + resp);
+
+            JSONArray results = new JSONObject(resp).optJSONArray("results");
+            if (results == null || results.length() == 0) return "No results for '" + query + "'.";
+
+            StringBuilder sb = new StringBuilder();
+            sb.append(results.length()).append(" result(s) for \"").append(query).append("\":\n");
+            for (int i = 0; i < results.length(); i++) {
+                JSONObject r = results.optJSONObject(i);
+                if (r == null) continue;
+                sb.append(i + 1).append(". ").append(r.optString("title", "(no title)")).append('\n');
+                sb.append("   ").append(r.optString("url", "")).append('\n');
+                String site = r.optString("site_name", "");
+                String date = r.optString("date", "");
+                if (!"null".equals(site) && !site.isEmpty()) sb.append("   site: ").append(site);
+                if (!"null".equals(date) && !date.isEmpty()) {
+                    if (!"null".equals(site) && !site.isEmpty()) sb.append(" | ");
+                    sb.append("date: ").append(cut(date, 10));
+                }
+                if ((!"null".equals(site) && !site.isEmpty()) || (!"null".equals(date) && !date.isEmpty())) {
+                    sb.append('\n');
+                }
+                String summary = r.optString("summary", "");
+                if (!"null".equals(summary) && !summary.isEmpty()) {
+                    sb.append("   ").append(cut(summary.trim(), 600)).append('\n');
+                } else {
+                    String snippet = r.optString("snippet", "");
+                    if (!"null".equals(snippet) && !snippet.isEmpty()) {
+                        sb.append("   ").append(cut(snippet.trim(), 300)).append('\n');
+                    }
+                }
+                if (needContent) {
+                    String content = r.optString("content", "");
+                    if (!"null".equals(content) && !content.isEmpty()) {
+                        sb.append("   content: ").append(cut(content.trim(), 1200)).append('\n');
+                    }
+                }
+            }
+            return sb.toString().trim();
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    /** DeepSeek Fetch API (https://api-docs.deepseek.com/guides/fetch/): title + Markdown. */
+    public static String webFetch(Context ctx, String url) throws Exception {
+        String key = apiKey(ctx);
+        if (key == null || key.isEmpty()) throw new Exception("DeepSeek API key is missing");
+        if (url == null || url.trim().isEmpty()) throw new Exception("empty url");
+
+        JSONObject body = new JSONObject();
+        body.put("url", url.trim());
+
+        HttpURLConnection conn = null;
+        try {
+            byte[] payload = body.toString().getBytes(StandardCharsets.UTF_8);
+            conn = (HttpURLConnection) new URL(FETCH_ENDPOINT).openConnection();
+            conn.setRequestMethod("POST");
+            conn.setRequestProperty("Content-Type", "application/json");
+            conn.setRequestProperty("Authorization", "Bearer " + key);
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(90000);
+            conn.setDoOutput(true);
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(payload);
+            }
+            int code = conn.getResponseCode();
+            String resp = readAll(code >= 200 && code < 300
+                    ? conn.getInputStream() : conn.getErrorStream());
+            if (code < 200 || code >= 300) throw new Exception("HTTP " + code + ": " + resp);
+
+            JSONObject json = new JSONObject(resp);
+            String title = json.optString("title", "");
+            String content = json.optString("content", "");
+            StringBuilder sb = new StringBuilder();
+            if (!title.isEmpty() && !"null".equals(title)) sb.append("# ").append(title).append("\n\n");
+            sb.append(cut(content == null || "null".equals(content) ? "" : content.trim(), 12000));
+            return sb.toString().trim();
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private static String cut(String s, int max) {
+        if (s == null) return "";
+        return s.length() > max ? s.substring(0, max) + "…" : s;
     }
 
     /* ------------------------------ VISION ---------------------------- */

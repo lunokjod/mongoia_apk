@@ -21,4 +21,5 @@
     <string name="settings_protected_apps">Aplicaciones protegidas</string>
     <string name="settings_protected_apps_desc">MongoIA no leerá sus notificaciones ni su pantalla, no hará capturas y no las tocará.</string>
     <string name="settings_protect_all">Proteger todo</string>
+    <string name="settings_assistant_role">Establecer como asistente digital</string>
 </resources>

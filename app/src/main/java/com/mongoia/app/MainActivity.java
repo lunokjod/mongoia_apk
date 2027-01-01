@@ -29,10 +29,14 @@ import java.util.Locale;
 
 public class MainActivity extends Activity {
 
+    /* the running activity, so the tools can send the app to the background or close it */
+    private static java.lang.ref.WeakReference<MainActivity> current;
+
     private static final int REQ_AUDIO = 1001;
     private static final int REQ_LOC = 1002;
     private static final int REQ_IMAGES = 1003;
     private static final int REQ_SPEECH = 1004;
+    private static final int REQ_ROLE = 1005;
 
     private GLSurfaceView surface;
     private FrameLayout rootView;
@@ -246,6 +250,7 @@ public class MainActivity extends Activity {
         settingsButton.setVisibility(View.INVISIBLE);
 
         setContentView(root);
+        current = new java.lang.ref.WeakReference<>(this);
 
         tts = new TextToSpeech(this, status -> {
             android.util.Log.i("MongoIA", "TTS init: " + status);
@@ -515,6 +520,16 @@ public class MainActivity extends Activity {
         protectedBtn.setOnClickListener(v -> showProtectedApps());
         box.addView(protectedBtn, pbp);
 
+        /* ROLE_ASSISTANT: same as Settings > Apps > Default apps > Digital assistant app */
+        Button assistantBtn = new Button(this);
+        assistantBtn.setText(getString(R.string.settings_assistant_role));
+        styleDialogButton(assistantBtn, "#7FB3FF", "#2A2A2A");
+        LinearLayout.LayoutParams abp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        abp.setMargins(0, dp(12), 0, 0);
+        assistantBtn.setOnClickListener(v -> requestAssistantRole());
+        box.addView(assistantBtn, abp);
+
         LinearLayout buttons = new LinearLayout(this);
         buttons.setOrientation(LinearLayout.HORIZONTAL);
         buttons.setPadding(0, dp(16), 0, 0);
@@ -545,6 +560,34 @@ public class MainActivity extends Activity {
         box.addView(buttons);
 
         openOverlay(box);
+    }
+
+    /* Ask the system to make MongoIA the digital assistant (ROLE_ASSISTANT, Android 10+) */
+    private void requestAssistantRole() {
+        if (android.os.Build.VERSION.SDK_INT < 29) {
+            appendLog(getString(R.string.settings_assistant_role) + ": Android 10 or newer is required.");
+            closeOverlay();
+            return;
+        }
+        try {
+            android.app.role.RoleManager rm = getSystemService(android.app.role.RoleManager.class);
+            if (rm == null || !rm.isRoleAvailable(android.app.role.RoleManager.ROLE_ASSISTANT)) {
+                appendLog("ROLE_ASSISTANT is not available on this device.");
+                closeOverlay();
+                return;
+            }
+            if (rm.isRoleHeld(android.app.role.RoleManager.ROLE_ASSISTANT)) {
+                appendLog("MongoIA is already the digital assistant.");
+                closeOverlay();
+                return;
+            }
+            startActivityForResult(
+                    rm.createRequestRoleIntent(android.app.role.RoleManager.ROLE_ASSISTANT), REQ_ROLE);
+        } catch (Exception e) {
+            android.util.Log.i("MongoIA", "assistant role request failed: " + e);
+            appendLog("Could not request the assistant role: " + e.getClass().getSimpleName());
+            closeOverlay();
+        }
     }
 
     /* ------------------------- full screen overlays ------------------------- */
@@ -816,9 +859,11 @@ public class MainActivity extends Activity {
                 logContent.getSpans(start, end, android.text.style.ForegroundColorSpan.class);
         for (android.text.style.ForegroundColorSpan sp : spans) {
             if (sp instanceof FadeSpan) continue;
-            if (logContent.getSpanStart(sp) <= start && logContent.getSpanEnd(sp) >= end) {
-                return sp.getForegroundColor();
-            }
+            /* a layout line ends with its newline, so the span of the text does not cover
+               the whole line: any overlap counts (otherwise questions lost their yellow) */
+            int s = logContent.getSpanStart(sp);
+            int e = logContent.getSpanEnd(sp);
+            if (s < end && e > start) return sp.getForegroundColor();
         }
         return Color.WHITE;
     }
@@ -1282,8 +1327,27 @@ public class MainActivity extends Activity {
         /* REQ_IMAGES: if denied, analyze_image already reports it when called */
     }
 
+    /**
+     * Called from the tools: send MongoIA to the background (like pressing Home) so the user
+     * can keep using the phone, or close it. The conversation is kept either way.
+     */
+    public static void selfTaskAction(final boolean close) {
+        java.lang.ref.WeakReference<MainActivity> ref = current;
+        final MainActivity a = ref != null ? ref.get() : null;
+        if (a == null) return;
+        a.runOnUiThread(() -> {
+            try {
+                if (close) a.finishAndRemoveTask();
+                else a.moveTaskToBack(true);
+            } catch (Exception e) {
+                android.util.Log.i("MongoIA", "selfTaskAction failed: " + e);
+            }
+        });
+    }
+
     @Override
     protected void onDestroy() {
+        if (current != null && current.get() == this) current = null;
         cancelPendingRecord();
         audioScope.stop();
         destroyRecognizer();

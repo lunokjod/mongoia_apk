@@ -25,7 +25,7 @@ Voice assistant with a 3D figure at the centre, speech transcription (STT), Deep
   - The returned tools are marked as loaded and become part of the `tools` of the next request; then the model can call them.
 - Tool-call loop in `DeepSeekClient`: up to **50 rounds** (`MAX_TOOL_ROUNDS`); the tool calls and results (`role: "tool"`) are added to the session history as the API requires (an `assistant` message with `tool_calls` immediately followed by the `tool` messages with the same `tool_call_id`).
 - `thinking` is disabled in the requests to reduce latency (voice assistant); if the API returns `reasoning_content`, it is stored and sent back in the history.
-- Catalog tools: `open_app`, `list_apps`, `open_url`, `dial_number`, `send_sms`, `navigate_to`, `set_timer`, `set_alarm`, `set_volume`, `set_brightness`, `toggle_flashlight`, `open_settings`, `media_control`, `open_camera`, `analyze_image`, `get_device_status`, `get_accessibility_status`, `accessibility_action`, `inspect_screen`, `tap_text`, `tap_xy`, `type_text`, `press_key`, `read_notifications`, `clear_notifications`, `show_image`, `list_sessions`, `read_session`, `search_sessions`, `delete_session`.
+- Catalog tools: `open_app`, `list_apps`, `open_url`, `dial_number`, `send_sms`, `navigate_to`, `set_timer`, `set_alarm`, `set_volume`, `set_brightness`, `toggle_flashlight`, `open_settings`, `media_control`, `open_camera`, `analyze_image`, `get_device_status`, `get_accessibility_status`, `accessibility_action`, `inspect_screen`, `tap_text`, `tap_xy`, `type_text`, `press_key`, `read_notifications`, `clear_notifications`, `show_image`, `list_sessions`, `read_session`, `search_sessions`, `delete_session`, `web_search`, `web_fetch`, `app_background`.
 - `analyze_image` understands images with DeepSeek's vision model (**`deepseek-flash`** accepts images; `deepseek-v4-pro` does not): it READS the image (http(s) URL, local path/`content://` URI, or the latest screenshot/photo via MediaStore), sends it as base64 to `POST /chat/completions` with `content` blocks `{type:"text"}` + `{type:"image_url", image_url:{url:"data:image/png;base64,...", detail}}` and returns the answer. Formats: JPEG, PNG, GIF, WebP (detected by magic bytes). Permission `READ_EXTERNAL_STORAGE` (≤32) / `READ_MEDIA_IMAGES` (33+) to read images from the phone (requested when the app starts).
 - When an image is analysed, the chat shows a **thumbnail** (`ImageSpan`, bitmap scaled to 200×110 dp max.) through the `PhoneTools.ImagePreviewListener` registered by MainActivity in `onCreate`.
 - Every tool declares a requirement (`REQ_A11Y` for the accessibility ones, `REQ_NOTIF` for the notification ones). If the option is not enabled, the tool is **not exposed** to the model (`toolsForRequest` filters it and `search_tool` does not load it): it returns a message saying what is disabled and how to enable it, and the LLM tells the user instead of calling it.
@@ -102,10 +102,26 @@ A stack of **horizontal spectrum lines** with GL post-processing. Everything liv
 - Displacement: `s * (0.150 + 0.195 * w)` and fan-out `cy * (1 + s * 0.85)`, with `env = 1.0` (no segments: the spectrum runs from tip to tip). The level also drives thickness and glow.
 - **Idle dance**: three smooth harmonics per line (0.0238 / 0.0130 / 0.0065) along the whole line with no fade at the tips.
 - **Listening**: `GLRenderer.setListening(true)` (set when recording starts) tints the lines cyan-white and makes the band breathe (`1 + 0.85 * 0.5 + 0.5 sin(5t)`), so it is obvious the microphone is open.
-- **Thinking**: `GLRenderer.setThinking(true)` (set when a question is sent, cleared on result/error) mixes the palette towards pure white and adds long rolling waves (`(sin(x·3.4 + 2.1t) + 0.55 sin(x·6.1 − 2.8t)) * 0.5 * 0.12`).
+- **Thinking**: `GLRenderer.setThinking(true)` (set when a question is sent, cleared on result/error) mixes the palette towards pure white and adds long rolling waves (`(sin(x·3.4 + 2.1t) + 0.55 sin(x·6.1 − 2.8t)) * 0.5 * 0.12`), with a slow pulse (`0.55 + 1.35·(0.5+0.5 sin(t·1.15 + 0.7j))²`) so some waves are much taller than the rest.
 - **View resize**: the shader works in units of half the view width (`p.y = (vUv.y - 0.5) * 2 * (uRes.y / uRes.x)`, `uPx = 2 / sceneW`), so opening the keyboard only recentres the drawing; the lines keep their size and thickness.
 - On a new EGL context (`initGL` runs again after the surface is recreated) the FBO/texture handles are reset so `makeTargets` rebuilds them; otherwise a stale target renders black.
 - Targets are recreated on `nativeResize` (scene = view size, bloom = view/4); opaque black clear (transparent mode with `setZOrderOnTop` caused crashes on some devices).
+
+### Web tools
+- `web_search(query, count?, need_content?)` → `POST https://api.deepseek.com/v1/tools/search` (`type:"text"`, `count` 1-10, `need_content`, optional `ori_question`); the answer is formatted with title, URL, site, date and `summary` (or `snippet`), plus the page `content` when asked.
+- `web_fetch(url)` → `POST https://api.deepseek.com/v1/tools/fetch`; returns `# title` + the page as Markdown (capped at 12 000 chars).
+- Both are in `DeepSeekClient` (`webSearch`/`webFetch`) with the same bearer auth as the chat.
+
+### latest_reminder
+- Before every `user` message a message with role `latest_reminder` is sent with `date,weekday,location,platform,language` (e.g. `2027-01-01,Divendres,41.413 2.149,App,català`), the format DeepSeek Chat uses (see the guide): the weekday is **capitalised** (the API rejects `divendres`) and the language is the native name from the Settings code (`català`, `español`, `English`, `français`, `italiano`, `português`, `Deutsch`); the location is the GPS string with the comma replaced by a space.
+- The reminder is stored in the session history, so it is sent back with the conversation (better cache hits). The user message keeps `[time: HH:mm | origin: …] [mode: …]` for the hour and the voice/text mode, which the reminder cannot carry.
+
+### Background
+- `app_background(close?)`: `false` sends MongoIA itself to the background (`moveTaskToBack(true)`), `true` closes it (`finishAndRemoveTask()`), through `MainActivity.selfTaskAction` (weak reference to the running activity). The conversation is kept.
+- Nothing else runs in the background: the assistant lives in the app process.
+
+### Assistant role
+- `MainActivity` declares `android.intent.action.ASSIST` + `CATEGORY_DEFAULT` (and the ASSIST `<queries>` entry), so it can be chosen in Settings > Apps > Default apps > Digital assistant app; the Settings screen also has a button that calls `RoleManager.createRequestRoleIntent(ROLE_ASSISTANT)` (Android 10+).
 
 ### Home app
 - `MainActivity` declares `MAIN` + `CATEGORY_HOME` + `CATEGORY_DEFAULT` (in addition to `MAIN`/`LAUNCHER`), so it can be chosen as the default Home app: Settings > Apps > Default apps > Home app, or the chooser that appears when pressing Home while no default launcher is set. On a computer: `adb shell cmd package set-home-activity com.mongoia.app`.

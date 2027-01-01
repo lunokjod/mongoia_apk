@@ -310,6 +310,33 @@ public final class PhoneTools {
                 """,
                 REQ_NOTIF, PhoneTools::clearNotifications));
 
+        add(new Tool("app_background",
+                "Send MongoIA itself to the background (like pressing Home) so the user can keep using the "
+                        + "phone, or close it. The conversation and the assistant keep working either way.",
+                "segon pla segonplano background minimitzar ocultar sortir tancar tanca close minimize app mongoia",
+                """
+                {"type":"object","properties":{"close":{"type":"boolean","description":"false (default) sends MongoIA to the background; true closes it."}}}
+                """,
+                PhoneTools::appBackground));
+
+        add(new Tool("web_search",
+                "Search the web (DeepSeek Search): returns ranked results with title, URL, site, "
+                        + "date and a summary; optionally the page content.",
+                "cercar buscar internet web cerca search google noticies news informacio actualitat "
+                        + "investigar wikipedia qui quant quan on",
+                """
+                {"type":"object","properties":{"query":{"type":"string","description":"What to search for (supports operators like site: and quoted phrases)."},"count":{"type":"integer","description":"Number of results (1-10, default 5)."},"need_content":{"type":"boolean","description":"Also return the page content of each result (default false)."}},"required":["query"]}
+                """,
+                PhoneTools::webSearch));
+
+        add(new Tool("web_fetch",
+                "Fetch a web page and return its title and content as Markdown.",
+                "llegir pagina web llegir url fetch obrir enllac contingut article wiki noticia",
+                """
+                {"type":"object","properties":{"url":{"type":"string","description":"HTTP or HTTPS URL of the page."}},"required":["url"]}
+                """,
+                PhoneTools::webFetch));
+
         add(new Tool("show_image",
                 "Show an image to the user in the chat: a picture from the internet (url), a file on the "
                         + "phone (path / content:// URI) or the latest screenshot/photo. The thumbnail is "
@@ -452,7 +479,8 @@ public final class PhoneTools {
                 + "clear notifications. You can also check which control options are enabled or disabled "
                 + "(accessibility, notification access) and how to enable them, consult the previous chat "
                 + "sessions kept on the phone (list them, search text in them, read/resume one or delete one), and show "
-                + "images to the user in the chat (show_image: URL, file or latest screenshot/photo). "
+                + "images to the user in the chat (show_image: URL, file or latest screenshot/photo), and search the "
+                + "web or fetch a web page (web_search, web_fetch). "
                 + "Call this tool first with a short "
                 + "query describing the action; the matching tools are returned and become available for you to "
                 + "call afterwards.";
@@ -485,7 +513,9 @@ public final class PhoneTools {
         return "apps/URLs, calls/SMS, maps, alarms/timers, volume, brightness, flashlight, "
                 + "settings (wifi, bluetooth...), media, camera, device status, "
                 + "accessibility (global actions, inspect screen, tap by text, type text), notifications, "
-                + "previous chat sessions (list, read/resume, search and delete), images (show to the user, analyze)";
+                + "previous chat sessions (list, read/resume, search and delete), images (show to the user, analyze), "
+                + "web search and page fetching (web_search, web_fetch), and sending MongoIA itself to the "
+                + "background (app_background)";
     }
 
     /* --------------------------------- Cerca --------------------------------- */
@@ -1437,6 +1467,40 @@ public final class PhoneTools {
         }
         if (found == 0) return "No session matches '" + raw + "'.";
         return sb.toString().trim();
+    }
+
+    /* ----------------------------- Web --------------------------------- */
+
+    private static String appBackground(Context ctx, JSONObject args) {
+        boolean close = args.optBoolean("close", false);
+        MainActivity.selfTaskAction(close);
+        return close ? "MongoIA closed." : "MongoIA sent to the background.";
+    }
+
+    private static String webSearch(Context ctx, JSONObject args) {
+        String query = args.optString("query", "").trim();
+        if (query.isEmpty()) return "Error: the query is required.";
+        int count = args.optInt("count", 5);
+        boolean needContent = args.optBoolean("need_content", false);
+        try {
+            return DeepSeekClient.webSearch(ctx, query, count, needContent, null);
+        } catch (Exception e) {
+            return "Error searching the web: " + e.getClass().getSimpleName() + ": " + e.getMessage();
+        }
+    }
+
+    private static String webFetch(Context ctx, JSONObject args) {
+        String url = args.optString("url", "").trim();
+        if (url.isEmpty()) return "Error: the url is required.";
+        if (!url.startsWith("http://") && !url.startsWith("https://")) {
+            return "Error: the url must start with http:// or https://";
+        }
+        try {
+            String text = DeepSeekClient.webFetch(ctx, url);
+            return text.isEmpty() ? "The page returned no content." : text;
+        } catch (Exception e) {
+            return "Error fetching the page: " + e.getClass().getSimpleName() + ": " + e.getMessage();
+        }
     }
 
     /* ----------------------------- Images (vision) ----------------------------- */
