@@ -88,16 +88,12 @@ Voice assistant with a 3D figure at the centre, speech transcription (STT), Deep
 - System prompt (English): "You are a helpful assistant. ALWAYS answer in a single short sentence, in the user's language." + tool/option instructions.
 
 ### 3D renderer (OpenGL ES 2.0)
-- Figure: **rotating hexagon** with three inner lines (3D cube suggestion), defined by SDF (`sdHexagon`).
-- Scale 2.2 (small and centred at the origin).
-- Effects:
-  - Radial water ripples emanating from the trail points.
-  - Glow around the figure and bright edge.
-  - Blue → violet → cyan colour gradient that changes with time.
-  - Accumulative trail in a half-resolution texture (ping-pong FBOs) that decays slowly (0.985 per frame).
-  - Sound reaction: the triangle pulses (+55% with the maximum level) and vibrates (jitter) proportional to the microphone level.
-  - While recording, the colour is tinted red.
-- Opaque black clear (transparent mode with `setZOrderOnTop` caused crashes on some devices).
+A stack of **horizontal waveform lines** (5), drawn analytically with SDFs in a fragment shader and post-processed with GL filters. Everything lives in `app/src/main/cpp/renderer.c` (JNI bridge in `GLRenderer`), one full-screen quad and three programs:
+- `FS_WAVE` — 5 stacked lines around the middle band (`cy = mid * 0.062`), each one a sum of three sines (`k = 2.4 + 0.45*i`) modulated by a `cos²` envelope so the waves fade out at both sides. Anti-aliased core (`smoothstep`, thickness grows with the level) plus two exponential glows; the centre line is whiter and brighter, the outer ones bluer. A faint blue haze fills the band.
+- `FS_BLUR` — separable gaussian (9 taps), run at 1/4 resolution in two ping-pong rounds → bloom.
+- `FS_COMP` — scene + bloom, chromatic aberration towards the edges, vignette, film grain and a soft tone map.
+- Amplitude inputs: `setRecording(level)` (microphone RMS from the recognizer, smoothed: rises 0.45, falls 0.06) and `setSpeaking(on)` (while the TTS talks a synthetic wobble drives the wave, and the palette shifts slightly to violet). The level drives the amplitude, the line thickness and the glow.
+- Targets are recreated on `nativeResize` (scene = view size, bloom = view/4); opaque black clear (transparent mode with `setZOrderOnTop` caused crashes on some devices).
 
 ### Home app
 - `MainActivity` declares `MAIN` + `CATEGORY_HOME` + `CATEGORY_DEFAULT` (in addition to `MAIN`/`LAUNCHER`), so it can be chosen as the default Home app: Settings > Apps > Default apps > Home app, or the chooser that appears when pressing Home while no default launcher is set. On a computer: `adb shell cmd package set-home-activity com.mongoia.app`.

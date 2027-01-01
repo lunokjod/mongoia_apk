@@ -1,42 +1,32 @@
 #include <jni.h>
 #include <GLES2/gl2.h>
-#include <EGL/egl.h>
 #include <math.h>
 #include <android/log.h>
 
 #define LOG_TAG "MongoIA"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 
-static GLuint program = 0;
-static GLuint quadVbo = 0;
-static GLint aPos = -1;
-static GLint uTime = -1;
-static GLint uLevel = -1;
-static GLint uShrink = -1;
-static float smoothLevel = 0.0f;
-static float prevSmooth = 0.0f;
-static float shrink = 0.0f;
-static GLint uAspect = -1;
-static GLint uTrail = -1;
-static GLint uTrailAge = -1;
-static GLint uAccum = -1;
-
 static int viewW = 1, viewH = 1;
-static float level = 0.0f;
+
 static float timeS = 0.0f;
+static float level = 0.0f;       /* microphone level (0..1) */
+static float speaking = 0.0f;    /* 1 while the TTS is talking */
+static float smoothLevel = 0.0f;
+static float smoothSpeak = 0.0f;
+static float speakClock = 0.0f;
 
-/* trail points (max 8) */
-#define NTRAIL 8
-static float trail[NTRAIL * 2];
-static float trailAge[NTRAIL];
-static int trailIdx = 0;
-static float trailTimer = 0.0f;
+static GLuint quadVbo = 0;
 
-/* accumulation framebuffer */
-static GLuint accumTex = 0, accumFbo = 0;
-static GLuint accumTex2 = 0, accumFbo2 = 0;
-static int accumW = 0, accumH = 0;
-static int accumValid = 0;
+/* programs */
+static GLuint progWave = 0, progBlur = 0, progComp = 0;
+static GLint wPos = -1, wTime = -1, wLevel = -1, wSpeak = -1, wPx = -1;
+static GLint bPos = -1, bTex = -1, bTexel = -1, bDir = -1;
+static GLint cPos = -1, cScene = -1, cBloom = -1, cRes = -1, cTime = -1;
+
+/* render targets: scene at full resolution, bloom at a quarter */
+static GLuint sceneTex = 0, sceneFbo = 0;
+static GLuint bloomTexA = 0, bloomFboA = 0, bloomTexB = 0, bloomFboB = 0;
+static int sceneW = 0, sceneH = 0, bloomW = 0, bloomH = 0;
 
 static const char *VS =
     "attribute vec2 aPos;\n"
@@ -46,102 +36,105 @@ static const char *VS =
     "  gl_Position = vec4(aPos, 0.0, 1.0);\n"
     "}\n";
 
-static const char *FS =
+/* ------------------------------ waveform pass ------------------------------ */
+static const char *FS_WAVE =
     "precision highp float;\n"
     "uniform float uTime;\n"
     "uniform float uLevel;\n"
-    "uniform float uShrink;\n"
-    "uniform float uAspect;\n"
-    "uniform vec2 uTrail[8];\n"
-    "uniform float uTrailAge[8];\n"
-    "uniform sampler2D uAccum;\n"
+    "uniform float uSpeak;\n"
+    "uniform float uPx;\n"
     "varying vec2 vUv;\n"
     "\n"
     "void main() {\n"
-
+    "  vec2 p = vUv * 2.0 - 1.0;\n"
+    "  /* the lines live in a band around the middle of the screen */\n"
+    "  if (abs(p.y) > 0.62) { gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0); return; }\n"
+    "\n"
     "  float t = uTime;\n"
-    "  vec2 p = (vUv - 0.5) * vec2(uAspect, 1.0);\n"
+    "  float drive = max(uLevel, uSpeak);\n"
+    "  float e = cos(clamp(p.x, -1.0, 1.0) * 1.35);\n"
+    "  float env = e * e;\n"
     "\n"
-    "  /* radial water ripples from the trail points */\n"
-    "  float ripple = 0.0;\n"
-    "  for (int i = 0; i < 8; i++) {\n"
-    "    float age = uTrailAge[i];\n"
-    "    if (age < 0.0 || age > 4.0) continue;\n"
-    "    float dd = distance(p, uTrail[i]);\n"
-    "    float w = sin(dd * 40.0 - age * 8.0) * exp(-dd * 4.0) * exp(-age * 1.2);\n"
-    "    ripple += w;\n"
+    "  vec3 col = vec3(0.0);\n"
+    "  for (int i = 0; i < 5; i++) {\n"
+    "    float fi = float(i);\n"
+    "    float mid = fi - 2.0;\n"
+    "    float cy = mid * 0.062;\n"
+    "    float w = 1.0 - abs(mid) * 0.5;\n"
+    "\n"
+    "    float k = 2.4 + 0.45 * fi;\n"
+    "    float ph = fi * 0.85;\n"
+    "    float amp = (0.012 + 0.020 * w) * (0.55 + 0.45 * sin(t * 0.7 + ph))\n"
+    "              + drive * (0.075 + 0.075 * w);\n"
+    "    float wob = sin(p.x * k + t * (1.1 + 0.17 * fi) + ph) * 0.62\n"
+    "              + sin(p.x * k * 2.1 - t * 1.6 + ph * 1.7) * 0.26\n"
+    "              + sin(p.x * k * 3.9 + t * 2.4 + ph * 2.3) * 0.12;\n"
+    "    float y = cy + amp * env * wob;\n"
+    "\n"
+    "    float d = abs(p.y - y);\n"
+    "    float th = 0.0028 + 0.0026 * drive;\n"
+    "    float core = smoothstep(th + uPx * 1.6, th - uPx * 0.6, d);\n"
+    "    float glow = exp(-d * 150.0) * 0.55 + exp(-d * 30.0) * 0.16;\n"
+    "\n"
+    "    vec3 coreCol = mix(vec3(0.62, 0.80, 1.00), vec3(0.97, 0.99, 1.00), w);\n"
+    "    vec3 glowCol = mix(vec3(0.08, 0.30, 0.95), vec3(0.36, 0.72, 1.00), w);\n"
+    "    /* the assistant's voice shifts the palette slightly towards violet */\n"
+    "    coreCol = mix(coreCol, vec3(0.88, 0.88, 1.00), uSpeak * 0.35);\n"
+    "    glowCol = mix(glowCol, vec3(0.45, 0.42, 1.00), uSpeak * 0.55);\n"
+    "\n"
+    "    col += coreCol * core * (0.55 + 0.45 * w);\n"
+    "    col += glowCol * glow * (0.45 + 0.55 * w) * (0.75 + 0.60 * drive);\n"
     "  }\n"
-    "  ripple *= 0.02;\n"
-    "\n"
-    "  /* smooth deformation of the plane */\n"
-    "  vec2 q = p + vec2(sin(p.y * 6.0 + t * 0.7), cos(p.x * 5.0 + t * 0.9)) * 0.015;\n"
-    "  q += ripple * vec2(1.0, 0.6);\n"
-    "\n"
-    "  float pulse = 1.0 + uLevel * 0.9;\n"
-    "  q /= pulse;\n"
-    "  q += vec2(sin(t * 23.0), cos(t * 19.0)) * uLevel * 0.02;\n"
-    "  q *= 2.2;\n"
-    "\n"
-    "  /* radius and angle in NON-rotating coordinates */\n"
-    "  float rad = length(q);\n"
-    "  float ang = atan(q.y, q.x);\n"
-    "\n"
-    "  /* the circle turns into a star with sound */\n"
-    "  float star = 0.32\n"
-    "             + uLevel * 0.16 * cos(ang * 5.0 - t * 2.0)\n"
-    "             + uLevel * 0.06 * cos(ang * 3.0 + t * 1.3);\n"
-    "  float d = rad - star;\n"
-    "\n"
-    "  /* outer holographic ring */\n"
-    "  float ringR = 0.44;\n"
-    "  float ring = abs(rad - ringR) - 0.008;\n"
-    "  float ring2 = abs(rad - ringR - 0.035) - 0.003;\n"
-    "  float dRing = min(ring, ring2);\n"
-    "\n"
-    "  /* centred wave line (horizon) with multiple harmonics */\n"
-    "  float amp = 0.015 + uLevel * 0.06;\n"
-    "  float ys = q.y - (sin(q.x * 5.0 + t * 1.0) * amp\n"
-    "                  + sin(q.x * 11.0 - t * 1.7) * amp * 0.45\n"
-    "                   + sin(q.x * 19.0 + t * 2.3) * amp * 0.22);\n"
-    "  float wave = abs(ys) - 0.0035;\n"
-    "  wave = max(wave, -d - 0.004);\n"
-    "  d = min(d, wave);\n"
-    "  float dFig = d;\n"
-    "  d = min(d, dRing);\n"
-    "\n"
-    "  float glow = exp(-max(d, 0.0) * 8.0) * 0.6;\n"
-    "  float edge = smoothstep(0.02, 0.0, abs(d));\n"
-    "  float fill = smoothstep(0.005, -0.005, dFig);\n"
-    "\n"
-    "  /* whitish and bluish palette, the hue changes over time */\n"
-    "  vec3 colA = vec3(0.75, 0.95, 1.0);\n"
-    "  vec3 colB = vec3(0.10, 0.45, 1.0);\n"
-    "  vec3 colC = vec3(0.35, 0.85, 1.0);\n"
-    "  float g = clamp(q.y * 0.5 + 0.5, 0.0, 1.0);\n"
-    "  vec3 fillCol = mix(colA, colB, g);\n"
-    "  fillCol = mix(fillCol, colC, 0.25 + 0.25 * sin(t * 0.35));\n"
-    "  fillCol *= 0.55;\n"
-    "\n"
-    "  vec3 recCol = vec3(1.0, 0.75, 0.75);\n"
-    "  fillCol = mix(fillCol, recCol, uLevel * 0.25);\n"
-    "\n"
-    "  vec3 bg = vec3(0.0, 0.0, 0.0);\n"
-    "  bg += ripple * 2.0 * vec3(0.3, 0.45, 0.8);\n"
-    "\n"
-    "  vec4 acc = texture2D(uAccum, vUv);\n"
-    "  float newTrail = max(0.0, ripple) * 8.0 + glow * 0.12;\n"
-    "  float accVal = max(acc.r * 0.985, newTrail);\n"
-    "\n"
-    "  float shrinkGlow = exp(-max(d, 0.0) * 9.0) * uShrink;\n"
-    "  vec3 col = bg;\n"
-    "  col += vec3(0.5, 0.7, 1.0) * shrinkGlow * 0.18;\n"
-    "  col += fillCol * fill * 1.0;\n"
-    "  col += fillCol * glow * 0.15;\n"
-    "  col += vec3(0.85, 0.92, 1.0) * edge * 0.35;\n"
-    "  col += vec3(0.4, 0.6, 1.0) * accVal * 0.5;\n"
+    "  /* faint haze over the band */\n"
+    "  col += vec3(0.18, 0.36, 0.85) * exp(-abs(p.y) * 3.2) * (0.03 + 0.05 * drive);\n"
     "\n"
     "  gl_FragColor = vec4(col, 1.0);\n"
     "}\n";
+
+/* -------------------------------- blur pass -------------------------------- */
+static const char *FS_BLUR =
+    "precision mediump float;\n"
+    "uniform sampler2D uTex;\n"
+    "uniform vec2 uTexel;\n"
+    "uniform vec2 uDir;\n"
+    "varying vec2 vUv;\n"
+    "void main() {\n"
+    "  vec2 o = uDir * uTexel * 1.5;\n"
+    "  vec3 c = texture2D(uTex, vUv).rgb * 0.2270;\n"
+    "  c += (texture2D(uTex, vUv + o * 1.3846).rgb + texture2D(uTex, vUv - o * 1.3846).rgb) * 0.3162;\n"
+    "  c += (texture2D(uTex, vUv + o * 3.2308).rgb + texture2D(uTex, vUv - o * 3.2308).rgb) * 0.0702;\n"
+    "  gl_FragColor = vec4(c, 1.0);\n"
+    "}\n";
+
+/* ------------------------------ composite pass ------------------------------ */
+static const char *FS_COMP =
+    "precision highp float;\n"
+    "uniform sampler2D uScene;\n"
+    "uniform sampler2D uBloom;\n"
+    "uniform vec2 uRes;\n"
+    "uniform float uTime;\n"
+    "varying vec2 vUv;\n"
+    "void main() {\n"
+    "  vec2 c = vUv - 0.5;\n"
+    "  float r2 = dot(c, c);\n"
+    "  float ca = 0.0035 * r2;\n"
+    "  vec3 s;\n"
+    "  s.r = texture2D(uScene, vUv + c * ca).r;\n"
+    "  s.g = texture2D(uScene, vUv).g;\n"
+    "  s.b = texture2D(uScene, vUv - c * ca).b;\n"
+    "  vec3 b = texture2D(uBloom, vUv).rgb;\n"
+    "  vec3 col = s + b * 0.90;\n"
+    "  /* vignette */\n"
+    "  col *= 1.0 - smoothstep(0.30, 0.78, length(c * vec2(1.0, 0.85)));\n"
+    "  /* film grain */\n"
+    "  float n = fract(sin(dot(vUv * uRes + uTime * 60.0, vec2(12.9898, 78.233))) * 43758.5453);\n"
+    "  col += (n - 0.5) * 0.022;\n"
+    "  /* soft tone map so the bloom does not clip */\n"
+    "  col = col / (1.0 + col * 0.30);\n"
+    "  gl_FragColor = vec4(col, 1.0);\n"
+    "}\n";
+
+/* ------------------------------- GL plumbing ------------------------------- */
 
 static GLuint compile(GLenum type, const char *src) {
     GLuint sh = glCreateShader(type);
@@ -157,70 +150,87 @@ static GLuint compile(GLenum type, const char *src) {
     return sh;
 }
 
-static void makeAccumTargets(int w, int h) {
-    if (accumW == w && accumH == h && accumFbo != 0) return;
-    if (accumTex) glDeleteTextures(1, &accumTex);
-    if (accumTex2) glDeleteTextures(1, &accumTex2);
-    if (accumFbo) glDeleteFramebuffers(1, &accumFbo);
-    if (accumFbo2) glDeleteFramebuffers(1, &accumFbo2);
+static GLuint linkProgram(const char *fsSrc) {
+    GLuint vs = compile(GL_VERTEX_SHADER, VS);
+    GLuint fs = compile(GL_FRAGMENT_SHADER, fsSrc);
+    GLuint p = glCreateProgram();
+    glAttachShader(p, vs);
+    glAttachShader(p, fs);
+    glLinkProgram(p);
+    GLint linked = 0;
+    glGetProgramiv(p, GL_LINK_STATUS, &linked);
+    glDeleteShader(vs);
+    glDeleteShader(fs);
+    if (!linked) {
+        char log[512];
+        glGetProgramInfoLog(p, 512, NULL, log);
+        LOGI("Link error: %s", log);
+        glDeleteProgram(p);
+        return 0;
+    }
+    return p;
+}
 
-    accumW = w; accumH = h;
-
-    glGenTextures(1, &accumTex);
-    glBindTexture(GL_TEXTURE_2D, accumTex);
+static void makeTarget(GLuint *tex, GLuint *fbo, int w, int h) {
+    glGenTextures(1, tex);
+    glBindTexture(GL_TEXTURE_2D, *tex);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-
-    glGenFramebuffers(1, &accumFbo);
-    glBindFramebuffer(GL_FRAMEBUFFER, accumFbo);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, accumTex, 0);
-
-    glGenTextures(1, &accumTex2);
-    glBindTexture(GL_TEXTURE_2D, accumTex2);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-
-    glGenFramebuffers(1, &accumFbo2);
-    glBindFramebuffer(GL_FRAMEBUFFER, accumFbo2);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, accumTex2, 0);
-
+    glGenFramebuffers(1, fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, *fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, *tex, 0);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    accumValid = 0;
+}
+
+static void deleteTarget(GLuint *tex, GLuint *fbo) {
+    if (*tex) { glDeleteTextures(1, tex); *tex = 0; }
+    if (*fbo) { glDeleteFramebuffers(1, fbo); *fbo = 0; }
+}
+
+static void makeTargets(int w, int h) {
+    if (w == sceneW && h == sceneH && sceneFbo != 0) return;
+    deleteTarget(&sceneTex, &sceneFbo);
+    deleteTarget(&bloomTexA, &bloomFboA);
+    deleteTarget(&bloomTexB, &bloomFboB);
+
+    sceneW = w > 0 ? w : 1;
+    sceneH = h > 0 ? h : 1;
+    bloomW = sceneW / 4 > 0 ? sceneW / 4 : 1;
+    bloomH = sceneH / 4 > 0 ? sceneH / 4 : 1;
+
+    makeTarget(&sceneTex, &sceneFbo, sceneW, sceneH);
+    makeTarget(&bloomTexA, &bloomFboA, bloomW, bloomH);
+    makeTarget(&bloomTexB, &bloomFboB, bloomW, bloomH);
 }
 
 static void initGL(void) {
-    GLuint vs = compile(GL_VERTEX_SHADER, VS);
-    GLuint fs = compile(GL_FRAGMENT_SHADER, FS);
-    program = glCreateProgram();
-    glAttachShader(program, vs);
-    glAttachShader(program, fs);
-    glLinkProgram(program);
-    GLint linked = 0;
-    glGetProgramiv(program, GL_LINK_STATUS, &linked);
-    if (!linked) {
-        char log[512];
-        glGetProgramInfoLog(program, 512, NULL, log);
-        LOGI("Link error: %s", log);
-        program = 0;
+    progWave = linkProgram(FS_WAVE);
+    progBlur = linkProgram(FS_BLUR);
+    progComp = linkProgram(FS_COMP);
+    if (!progWave || !progBlur || !progComp) {
+        LOGI("Renderer disabled: shader program failed");
         return;
     }
-    glDeleteShader(vs);
-    glDeleteShader(fs);
 
-    aPos = glGetAttribLocation(program, "aPos");
-    uTime = glGetUniformLocation(program, "uTime");
-    uLevel = glGetUniformLocation(program, "uLevel");
-    uShrink = glGetUniformLocation(program, "uShrink");
-    uAspect = glGetUniformLocation(program, "uAspect");
-    uTrail = glGetUniformLocation(program, "uTrail");
-    uTrailAge = glGetUniformLocation(program, "uTrailAge");
-    uAccum = glGetUniformLocation(program, "uAccum");
+    wPos = glGetAttribLocation(progWave, "aPos");
+    wTime = glGetUniformLocation(progWave, "uTime");
+    wLevel = glGetUniformLocation(progWave, "uLevel");
+    wSpeak = glGetUniformLocation(progWave, "uSpeak");
+    wPx = glGetUniformLocation(progWave, "uPx");
+
+    bPos = glGetAttribLocation(progBlur, "aPos");
+    bTex = glGetUniformLocation(progBlur, "uTex");
+    bTexel = glGetUniformLocation(progBlur, "uTexel");
+    bDir = glGetUniformLocation(progBlur, "uDir");
+
+    cPos = glGetAttribLocation(progComp, "aPos");
+    cScene = glGetUniformLocation(progComp, "uScene");
+    cBloom = glGetUniformLocation(progComp, "uBloom");
+    cRes = glGetUniformLocation(progComp, "uRes");
+    cTime = glGetUniformLocation(progComp, "uTime");
 
     static const GLfloat quad[] = {
         -1.0f, -1.0f,
@@ -232,14 +242,24 @@ static void initGL(void) {
     glBindBuffer(GL_ARRAY_BUFFER, quadVbo);
     glBufferData(GL_ARRAY_BUFFER, sizeof(quad), quad, GL_STATIC_DRAW);
 
-    for (int i = 0; i < NTRAIL; i++) { trail[i * 2] = 0.0f; trail[i * 2 + 1] = 0.0f; trailAge[i] = -1.0f; }
-
     glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_CULL_FACE);
     glDisable(GL_BLEND);
     LOGI("OpenGL initialized: %s", (const char *)glGetString(GL_VERSION));
 }
+
+static void bindQuad(GLint pos) {
+    glBindBuffer(GL_ARRAY_BUFFER, quadVbo);
+    glEnableVertexAttribArray(pos);
+    glVertexAttribPointer(pos, 2, GL_FLOAT, GL_FALSE, 0, 0);
+}
+
+static void unbindQuad(GLint pos) {
+    glDisableVertexAttribArray(pos);
+}
+
+/* --------------------------------- JNI --------------------------------- */
 
 JNIEXPORT void JNICALL
 Java_com_mongoia_app_GLRenderer_nativeInit(JNIEnv *env, jobject thiz) {
@@ -253,7 +273,7 @@ Java_com_mongoia_app_GLRenderer_nativeResize(JNIEnv *env, jobject thiz, jint w, 
     viewW = w > 0 ? w : 1;
     viewH = h > 0 ? h : 1;
     glViewport(0, 0, viewW, viewH);
-    makeAccumTargets(viewW / 2 > 0 ? viewW / 2 : 1, viewH / 2 > 0 ? viewH / 2 : 1);
+    makeTargets(viewW, viewH);
 }
 
 JNIEXPORT void JNICALL
@@ -264,85 +284,74 @@ Java_com_mongoia_app_GLRenderer_nativeSetRecording(JNIEnv *env, jobject thiz, jf
     level = lv;
 }
 
-static void drawQuad(void) {
-    glBindBuffer(GL_ARRAY_BUFFER, quadVbo);
-    glEnableVertexAttribArray(aPos);
-    glVertexAttribPointer(aPos, 2, GL_FLOAT, GL_FALSE, 0, 0);
+JNIEXPORT void JNICALL
+Java_com_mongoia_app_GLRenderer_nativeSetSpeaking(JNIEnv *env, jobject thiz, jfloat lv) {
+    (void)env; (void)thiz;
+    speaking = lv > 0.0f ? 1.0f : 0.0f;
+}
+
+static void blurPass(GLuint srcTex, GLuint dstFbo, int srcW, int srcH,
+                     int dstW, int dstH, float dirX, float dirY) {
+    glBindFramebuffer(GL_FRAMEBUFFER, dstFbo);
+    glViewport(0, 0, dstW, dstH);
+    glUseProgram(progBlur);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, srcTex);
+    glUniform1i(bTex, 0);
+    glUniform2f(bTexel, 1.0f / (float)srcW, 1.0f / (float)srcH);
+    glUniform2f(bDir, dirX, dirY);
+    bindQuad(bPos);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-    glDisableVertexAttribArray(aPos);
+    unbindQuad(bPos);
 }
 
 JNIEXPORT void JNICALL
 Java_com_mongoia_app_GLRenderer_nativeDraw(JNIEnv *env, jobject thiz) {
     (void)env; (void)thiz;
-    if (program == 0) return;
+    if (progWave == 0 || sceneFbo == 0) return;
 
     timeS += 0.016f;
 
-    /* smooth the sound level: rises fast, falls slower (leaves a trail) */
-    float target = level;
-    if (target > smoothLevel) {
-        smoothLevel += (target - smoothLevel) * 0.45f;   /* rises fast */
-    } else {
-        smoothLevel += (target - smoothLevel) * 0.06f;   /* falls slowly */
-    }
-    float delta = prevSmooth - smoothLevel;
-    if (delta > 0.0f) {
-        shrink = fminf(1.0f, shrink + delta * 2.5f);     /* it shrank -> trail */
-    } else {
-        shrink *= 0.90f;                                 /* the trail fades */
-    }
-    prevSmooth = smoothLevel;
+    /* microphone level rises fast and falls slowly; the speaking flag the opposite */
+    smoothLevel += (level - smoothLevel) * (level > smoothLevel ? 0.45f : 0.06f);
+    smoothSpeak += (speaking - smoothSpeak) * (speaking > smoothSpeak ? 0.50f : 0.04f);
+    speakClock += 0.016f;
+    float talk = smoothSpeak * (0.55f + 0.45f * sinf(speakClock * 9.0f) * sinf(speakClock * 3.7f));
+    if (talk < 0.0f) talk = 0.0f;
 
-    /* inject a trail point every ~0.25s along an orbit */
-    trailTimer += 0.016f;
-    if (trailTimer > 0.25f) {
-        trailTimer = 0.0f;
-        int i = trailIdx % NTRAIL;
-        float ang = timeS * 1.2f;
-        trail[i * 2] = cosf(ang) * 0.30f;
-        trail[i * 2 + 1] = sinf(ang) * 0.30f;
-        trailAge[i] = 0.0f;
-        trailIdx++;
-    }
-    for (int i = 0; i < NTRAIL; i++) {
-        if (trailAge[i] >= 0.0f) trailAge[i] += 0.016f;
-    }
+    /* 1) waveform into the scene target */
+    glBindFramebuffer(GL_FRAMEBUFFER, sceneFbo);
+    glViewport(0, 0, sceneW, sceneH);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glUseProgram(progWave);
+    glUniform1f(wTime, timeS);
+    glUniform1f(wLevel, smoothLevel);
+    glUniform1f(wSpeak, talk);
+    glUniform1f(wPx, 2.0f / (float)sceneH);
+    bindQuad(wPos);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    unbindQuad(wPos);
 
-    if (accumFbo == 0) return;
+    /* 2) separable bloom at a quarter of the resolution, two rounds */
+    blurPass(sceneTex, bloomFboA, sceneW, sceneH, bloomW, bloomH, 1.0f, 0.0f);
+    blurPass(bloomTexA, bloomFboB, bloomW, bloomH, bloomW, bloomH, 0.0f, 1.0f);
+    blurPass(bloomTexB, bloomFboA, bloomW, bloomH, bloomW, bloomH, 1.0f, 0.0f);
+    blurPass(bloomTexA, bloomFboB, bloomW, bloomH, bloomW, bloomH, 0.0f, 1.0f);
 
-    /* --- pass 1: update the accumulation buffer (half resolution) --- */
-    glBindFramebuffer(GL_FRAMEBUFFER, accumFbo2);
-    glViewport(0, 0, accumW, accumH);
-    glUseProgram(program);
-    glUniform1f(uTime, timeS);
-    glUniform1f(uLevel, smoothLevel);
-    glUniform1f(uShrink, shrink);
-    glUniform1f(uAspect, (float)viewW / (float)viewH);
-    glUniform2fv(uTrail, NTRAIL, trail);
-    glUniform1fv(uTrailAge, NTRAIL, trailAge);
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, accumValid ? accumTex : accumTex2);
-    glUniform1i(uAccum, 0);
-    drawQuad();
-
-    /* swap the textures */
-    GLuint tmpTex = accumTex; accumTex = accumTex2; accumTex2 = tmpTex;
-    GLuint tmpFbo = accumFbo; accumFbo = accumFbo2; accumFbo2 = tmpFbo;
-    accumValid = 1;
-
-    /* --- pass 2: screen --- */
+    /* 3) composite to the screen */
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(0, 0, viewW, viewH);
-    glUseProgram(program);
-    glUniform1f(uTime, timeS);
-    glUniform1f(uLevel, smoothLevel);
-    glUniform1f(uShrink, shrink);
-    glUniform1f(uAspect, (float)viewW / (float)viewH);
-    glUniform2fv(uTrail, NTRAIL, trail);
-    glUniform1fv(uTrailAge, NTRAIL, trailAge);
+    glUseProgram(progComp);
     glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, accumTex);
-    glUniform1i(uAccum, 0);
-    drawQuad();
+    glBindTexture(GL_TEXTURE_2D, sceneTex);
+    glUniform1i(cScene, 0);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, bloomTexB);
+    glUniform1i(cBloom, 1);
+    glActiveTexture(GL_TEXTURE0);
+    glUniform2f(cRes, (float)viewW, (float)viewH);
+    glUniform1f(cTime, timeS);
+    bindQuad(cPos);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    unbindQuad(cPos);
 }

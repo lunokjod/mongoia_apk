@@ -47,6 +47,8 @@ public class MainActivity extends Activity {
     private boolean fingerDown;
     private TextToSpeech tts;
     private boolean ttsReady = false;
+    private final java.util.concurrent.atomic.AtomicInteger speechQueue =
+            new java.util.concurrent.atomic.AtomicInteger();
     private String locationStr = "";
     private final StringBuilder speechPending = new StringBuilder();
     private int speechProcessed = 0;
@@ -216,6 +218,11 @@ public class MainActivity extends Activity {
                     tts.setLanguage(new Locale("es", "ES"));
                 }
                 tts.setSpeechRate(1.0f);
+                tts.setOnUtteranceProgressListener(new android.speech.tts.UtteranceProgressListener() {
+                    @Override public void onStart(String utteranceId) {}
+                    @Override public void onDone(String utteranceId) { speechFinished(); }
+                    @Override public void onError(String utteranceId) { speechFinished(); }
+                });
             }
         });
 
@@ -604,7 +611,20 @@ public class MainActivity extends Activity {
     private void resetSpeech() {
         speechPending.setLength(0);
         speechProcessed = 0;
+        speechQueue.set(0);
+        setSpeakingGL(0f);
         if (ttsReady) tts.stop();
+    }
+
+    /* the waveform reacts while the assistant talks */
+    private void setSpeakingGL(final float level) {
+        if (surface != null) surface.queueEvent(() -> GLRenderer.setSpeaking(level));
+    }
+
+    private void speechFinished() {
+        if (speechQueue.decrementAndGet() > 0) return;
+        speechQueue.set(0);
+        setSpeakingGL(0f);
     }
 
     /* Accumulates the new (Markdown) text and synthesizes the complete sentences */
@@ -629,6 +649,8 @@ public class MainActivity extends Activity {
     private void speakSentence(String plain) {
         if (plain.isEmpty() || !ttsReady) return;
         android.util.Log.i("MongoIA", "TTS: " + plain);
+        speechQueue.incrementAndGet();
+        setSpeakingGL(1f);
         /* QUEUE_ADD: sentences are played one after another, never overlapping */
         tts.speak(plain, TextToSpeech.QUEUE_ADD, null, "resp" + (utteranceSeq++));
     }

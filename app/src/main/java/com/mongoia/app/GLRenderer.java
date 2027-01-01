@@ -34,8 +34,14 @@ public class GLRenderer implements GLSurfaceView.Renderer {
         nativeSetRecording(level);
     }
 
+    /** true while the assistant is talking (the waveform reacts to it) */
+    public static void setSpeaking(float level) {
+        nativeSetSpeaking(level);
+    }
+
     private static native void nativeInit();
     private static native void nativeSetRecording(float level);
+    private static native void nativeSetSpeaking(float level);
     private static native void nativeResize(int w, int h);
     private static native void nativeDraw();
 }
