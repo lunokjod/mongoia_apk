@@ -60,14 +60,17 @@ static const char *FS_WAVE =
     "\n"
     "void main() {\n"
     "  vec2 p = vUv * 2.0 - 1.0;\n"
-    "  if (abs(p.y) > 0.45) { gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0); return; }\n"
+    "  if (abs(p.y) > 0.62) { gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0); return; }\n"
     "\n"
     "  float t = uTime;\n"
     "  float drive = max(uLevel, uSpeak);\n"
-    "  float e = cos(clamp(p.x, -1.0, 1.0) * 1.35);\n"
-    "  float env = e * e;\n"
-    "  float u = clamp(p.x * 0.5 + 0.5, 0.0, 1.0);\n"
     "\n"
+    "  /* rounded bell: 0 at both ends (fade out on the left, fade in on the right), 1 in the centre */\n"
+    "  float ax = clamp(abs(p.x), 0.0, 1.0);\n"
+    "  float bell = 0.5 + 0.5 * cos(3.14159265 * ax);\n"
+    "  float env = bell * bell;\n"
+    "\n"
+    "  float u = clamp(p.x * 0.5 + 0.5, 0.0, 1.0);\n"
     "  vec3 col = vec3(0.0);\n"
     "  for (int i = 0; i < 5; i++) {\n"
     "    float fi = float(i);\n"
@@ -75,13 +78,13 @@ static const char *FS_WAVE =
     "    float w = 1.0 - abs(mid) * 0.5;\n"
     "\n"
     "    /* real audio: the envelope history, each line a bit behind the previous one */\n"
-    "    float su = clamp(u + fi * 0.045 - 0.09, 0.0, 1.0);\n"
+    "    float su = clamp(u + fi * 0.03 - 0.06, 0.0, 1.0);\n"
     "    float s = texture2D(uSig, vec2(su, 0.5)).r;\n"
     "\n"
     "    float cy = mid * 0.030;\n"
-    "    float idle = 0.0026 * sin(p.x * (2.6 + 0.7 * fi) + t * (1.0 + 0.2 * fi) + fi);\n"
-    "    float y = cy * (1.0 + s * 1.8)\n"
-    "            + (s - 0.08) * (0.028 + 0.055 * w) * env\n"
+    "    float idle = 0.0035 * sin(p.x * (2.2 + 0.5 * fi) + t * (0.9 + 0.15 * fi) + fi);\n"
+    "    float y = cy * (1.0 + s * 2.6)\n"
+    "            + (s - 0.06) * (0.10 + 0.16 * w) * env\n"
     "            + idle * env;\n"
     "\n"
     "    float d = abs(p.y - y);\n"
@@ -326,11 +329,18 @@ static void pushSlot(float v) {
     sigHead = (sigHead + 1) % NSIG;
 }
 
-/* oldest -> newest, so x = 0 on the left is the oldest sample */
+/* oldest -> newest, so x = 0 on the left is the oldest sample; 5-tap moving average
+   so the curves come out round instead of spiky */
 static void uploadSignal(void) {
+    static const float k[5] = {0.10f, 0.20f, 0.40f, 0.20f, 0.10f};
     for (int i = 0; i < NSIG; i++) {
-        float v = sig[(sigHead + i) % NSIG];
-        int b = (int)(v * 255.0f + 0.5f);
+        float acc = 0.0f;
+        for (int j = -2; j <= 2; j++) {
+            int idx = (sigHead + i + j) % NSIG;
+            if (idx < 0) idx += NSIG;
+            acc += sig[idx] * k[j + 2];
+        }
+        int b = (int)(acc * 255.0f + 0.5f);
         if (b < 0) b = 0;
         if (b > 255) b = 255;
         sigBytes[i] = (unsigned char)b;
