@@ -17,4 +17,8 @@
     <string name="mic_permission_denied">Microphone permission denied.</string>
     <string name="no_heard">I didn\'t hear you well.</string>
     <string name="image_open_failed">No app can open this image.</string>
+    <string name="back">Back</string>
+    <string name="settings_protected_apps">Protected apps</string>
+    <string name="settings_protected_apps_desc">MongoIA will not read their notifications or their screen, will not take screenshots of them and will not touch them.</string>
+    <string name="settings_protect_all">Protect all</string>
 </resources>

@@ -35,6 +35,12 @@ public class MainActivity extends Activity {
     private static final int REQ_SPEECH = 1004;
 
     private GLSurfaceView surface;
+    private FrameLayout rootView;
+    private View overlay;          /* full screen settings / protected apps view */
+    private View chatPanel;        /* log + answer */
+    private View inputBar;         /* the "Pregunta a MongoIA..." row */
+    private ImageButton settingsButton;
+    private float swipeStartX, swipeStartY;
     private TextView answer;
     private TextView logText;
     private android.widget.ScrollView logScroll;
@@ -98,6 +104,7 @@ public class MainActivity extends Activity {
 
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
+        rootView = root;
 
         surface = new GLSurfaceView(this);
         surface.setEGLContextClientVersion(2);
@@ -117,7 +124,8 @@ public class MainActivity extends Activity {
         textBox.setPadding(32, dp(56), 32, dp(88));
 
         logScroll = new android.widget.ScrollView(this);
-        logScroll.setVerticalScrollBarEnabled(true);
+        /* the scrollbar is drawn by the GL renderer so the waveform passes over it */
+        logScroll.setVerticalScrollBarEnabled(false);
         logScroll.setFillViewport(true);
         /* long-press on the chat text (or the log area) = voice recording */
         View.OnTouchListener recordOnLog = holdToRecordListener(false);
@@ -143,9 +151,15 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         logScroll.addView(logHolder, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        View.OnLayoutChangeListener fadeOnLayout = (v, l, t, r, b, ol, ot, or, ob) -> applyTextFade();
+        View.OnLayoutChangeListener fadeOnLayout = (v, l, t, r, b, ol, ot, or, ob) -> {
+            applyTextFade();
+            updateScrollBar();
+        };
         logScroll.addOnLayoutChangeListener(fadeOnLayout);
-        logScroll.setOnScrollChangeListener((v, sx, sy, osx, osy) -> applyTextFade());
+        logScroll.setOnScrollChangeListener((v, sx, sy, osx, osy) -> {
+            applyTextFade();
+            updateScrollBar();
+        });
         textBox.addView(logScroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
@@ -211,9 +225,15 @@ public class MainActivity extends Activity {
         root.addView(row, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM));
+        inputBar = row;
+        chatPanel = textBox;
+        /* everything starts hidden: only the waveform is on screen */
+        row.setVisibility(View.GONE);
+        textBox.setVisibility(View.GONE);
 
         ImageButton settings = new ImageButton(this);
-        settings.setImageResource(android.R.drawable.ic_menu_manage);
+        settings.setImageResource(R.drawable.ic_gear);
+        settings.setColorFilter(Color.parseColor("#CCCCCC"));
         settings.setContentDescription(getString(R.string.settings));
         settings.setBackgroundColor(Color.TRANSPARENT);
         settings.setScaleType(android.widget.ImageView.ScaleType.CENTER_INSIDE);
@@ -221,6 +241,9 @@ public class MainActivity extends Activity {
                 Gravity.TOP | Gravity.END);
         lp.setMargins(0, 16, 16, 0);
         root.addView(settings, lp);
+        settingsButton = settings;
+        /* hidden until a swipe down in the top half of the window */
+        settingsButton.setVisibility(View.INVISIBLE);
 
         setContentView(root);
 
@@ -403,21 +426,17 @@ public class MainActivity extends Activity {
 
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(24), dp(20), dp(24), dp(20));
-        box.setBackgroundColor(Color.parseColor("#1E1E1E"));
+        box.setPadding(dp(20), dp(16), dp(20), dp(16));
+        box.setBackgroundColor(Color.BLACK);
 
-        TextView title = new TextView(this);
-        title.setText(getString(R.string.settings));
-        title.setTextSize(20);
-        title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-        title.setTextColor(Color.WHITE);
-        title.setPadding(0, 0, 0, dp(16));
-        box.addView(title);
+        box.addView(overlayHeader(getString(R.string.settings), this::closeOverlay));
+        box.setPadding(dp(20), dp(16), dp(20), dp(16));
 
         TextView keyLabel = new TextView(this);
         keyLabel.setText(getString(R.string.settings_api_key));
         keyLabel.setTextColor(Color.parseColor("#AAAAAA"));
         keyLabel.setTextSize(14);
+        keyLabel.setPadding(0, dp(20), 0, 0);
         box.addView(keyLabel);
 
         final EditText keyField = new EditText(this);
@@ -487,39 +506,224 @@ public class MainActivity extends Activity {
         });
         box.addView(spinner);
 
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setView(box)
-                .setPositiveButton(getString(R.string.save), (d, w) -> {
-                    prefs.putString("api_key", keyField.getText().toString().trim());
-                    String oldLang = prefs.getString("lang", "ca-ES");
-                    String newLang = langCodes[selected[0]];
-                    prefs.putString("lang", newLang);
-                    /* the UI locale is applied in attachBaseContext: recreate to switch it */
-                    if (!newLang.equals(oldLang)) recreate();
-                })
-                .setNegativeButton(getString(R.string.cancel), null)
-                .create();
-        dialog.show();
-        if (dialog.getWindow() != null) {
-            android.graphics.drawable.GradientDrawable wbg = new android.graphics.drawable.GradientDrawable();
-            wbg.setColor(Color.parseColor("#1E1E1E"));
-            wbg.setCornerRadius(dp(16));
-            wbg.setStroke(dp(1), Color.parseColor("#444444"));
-            dialog.getWindow().setBackgroundDrawable(wbg);
-            dialog.getWindow().setDimAmount(0.7f);
-            /* the default AlertDialog button panel has a silver background: make it dark */
-            View positiveBtn = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
-            if (positiveBtn != null && positiveBtn.getParent() instanceof View) {
-                ((View) positiveBtn.getParent()).setBackgroundColor(Color.parseColor("#1E1E1E"));
+        Button protectedBtn = new Button(this);
+        protectedBtn.setText(getString(R.string.settings_protected_apps));
+        styleDialogButton(protectedBtn, "#7FB3FF", "#2A2A2A");
+        LinearLayout.LayoutParams pbp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        pbp.setMargins(0, dp(24), 0, 0);
+        protectedBtn.setOnClickListener(v -> showProtectedApps());
+        box.addView(protectedBtn, pbp);
+
+        LinearLayout buttons = new LinearLayout(this);
+        buttons.setOrientation(LinearLayout.HORIZONTAL);
+        buttons.setPadding(0, dp(16), 0, 0);
+
+        Button saveBtn = new Button(this);
+        saveBtn.setText(getString(R.string.save));
+        styleDialogButton(saveBtn, "#7FB3FF", "#2A2A2A");
+        saveBtn.setOnClickListener(v -> {
+            prefs.putString("api_key", keyField.getText().toString().trim());
+            String oldLang = prefs.getString("lang", "ca-ES");
+            String newLang = langCodes[selected[0]];
+            prefs.putString("lang", newLang);
+            closeOverlay();
+            /* the UI locale is applied in attachBaseContext: recreate to switch it */
+            if (!newLang.equals(oldLang)) recreate();
+        });
+        buttons.addView(saveBtn, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        Button cancelBtn = new Button(this);
+        cancelBtn.setText(getString(R.string.cancel));
+        styleDialogButton(cancelBtn, "#CCCCCC", "#2A2A2A");
+        cancelBtn.setOnClickListener(v -> closeOverlay());
+        LinearLayout.LayoutParams cancelLp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        cancelLp.setMargins(dp(12), 0, 0, 0);
+        buttons.addView(cancelBtn, cancelLp);
+        box.addView(buttons);
+
+        openOverlay(box);
+    }
+
+    /* ------------------------- full screen overlays ------------------------- */
+
+    private void openOverlay(LinearLayout content) {
+        closeOverlay();
+        FrameLayout o = new FrameLayout(this);
+        o.setBackgroundColor(Color.BLACK);
+        /* consume the touches so nothing behind reacts */
+        o.setClickable(true);
+        o.addView(content, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        rootView.addView(o, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        overlay = o;
+    }
+
+    private void closeOverlay() {
+        if (overlay == null) return;
+        rootView.removeView(overlay);
+        overlay = null;
+    }
+
+    /* back arrow button + title, used by the full screen views */
+    private LinearLayout overlayHeader(String title, Runnable onBack) {
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+
+        Button back = new Button(this);
+        back.setText("\u2039 " + getString(R.string.back));
+        styleDialogButton(back, "#7FB3FF", "#2A2A2A");
+        back.setOnClickListener(v -> onBack.run());
+        head.addView(back);
+
+        TextView t = new TextView(this);
+        t.setText(title);
+        t.setTextSize(20);
+        t.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        t.setTextColor(Color.WHITE);
+        t.setPadding(dp(16), 0, 0, 0);
+        head.addView(t, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        return head;
+    }
+
+    /* List of installed apps with a switch each: ON = the assistant cannot see or touch it.
+       The list is loaded in a background thread so the UI never freezes. */
+    private void showProtectedApps() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(16), dp(16), dp(16), dp(16));
+        box.setBackgroundColor(Color.BLACK);
+        box.addView(overlayHeader(getString(R.string.settings_protected_apps), this::closeOverlay));
+
+        TextView desc = new TextView(this);
+        desc.setText(getString(R.string.settings_protected_apps_desc));
+        desc.setTextColor(Color.parseColor("#AAAAAA"));
+        desc.setTextSize(13);
+        desc.setPadding(0, dp(10), 0, dp(10));
+        box.addView(desc);
+
+        /* "Protect all": switches every row of the list on/off */
+        LinearLayout allRow = new LinearLayout(this);
+        allRow.setOrientation(LinearLayout.HORIZONTAL);
+        allRow.setGravity(Gravity.CENTER_VERTICAL);
+        allRow.setPadding(0, dp(6), 0, dp(10));
+
+        final ToggleSwitch allToggle = new ToggleSwitch(this);
+        allToggle.setChecked(ProtectedApps.isDefaultProtected(this));
+        TextView allLabel = new TextView(this);
+        allLabel.setText(getString(R.string.settings_protect_all));
+        allLabel.setTextColor(Color.WHITE);
+        allLabel.setTextSize(16);
+        allLabel.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        allLabel.setPadding(dp(12), 0, 0, 0);
+        allRow.addView(allToggle, new LinearLayout.LayoutParams(dp(52), dp(30)));
+        allRow.addView(allLabel, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        box.addView(allRow);
+
+        final java.util.List<ToggleSwitch> rowSwitches = new java.util.ArrayList<>();
+        allToggle.setOnChangeListener((v, checked) -> {
+            ProtectedApps.setAll(this, checked);
+            for (ToggleSwitch sw : rowSwitches) sw.setChecked(checked);
+            android.util.Log.i("MongoIA", "protect all -> " + checked);
+            /* the protection changed: start a clean conversation so the model does not
+               rely on what was said about the apps before */
+            startNewSession();
+        });
+
+        final android.widget.ProgressBar progress = new android.widget.ProgressBar(this);
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        plp.gravity = Gravity.CENTER_HORIZONTAL;
+        plp.setMargins(0, dp(24), 0, 0);
+        box.addView(progress, plp);
+
+        final android.widget.ScrollView scroll = new android.widget.ScrollView(this);
+        final LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(list, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        scroll.setVisibility(View.GONE);
+        box.addView(scroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        openOverlay(box);
+
+        final android.content.pm.PackageManager pm = getPackageManager();
+        new Thread(() -> {
+            final class Row {
+                String pkg, label;
+                android.graphics.drawable.Drawable icon;
             }
-            int panelId = getResources().getIdentifier("buttonPanel", "id", "android");
-            if (panelId != 0) {
-                View panel = dialog.getWindow().getDecorView().findViewById(panelId);
-                if (panel != null) panel.setBackgroundColor(Color.parseColor("#1E1E1E"));
+            android.content.Intent main = new android.content.Intent(android.content.Intent.ACTION_MAIN);
+            main.addCategory(android.content.Intent.CATEGORY_LAUNCHER);
+            java.util.List<android.content.pm.ResolveInfo> apps = pm.queryIntentActivities(main, 0);
+            final java.util.List<Row> rows = new java.util.ArrayList<>();
+            java.util.Set<String> seen = new java.util.HashSet<>();
+            for (android.content.pm.ResolveInfo ri : apps) {
+                String pkg = ri.activityInfo.packageName;
+                if (pkg.equals(getPackageName())) continue;
+                if (!seen.add(pkg)) continue;
+                Row r = new Row();
+                r.pkg = pkg;
+                CharSequence lbl = ri.loadLabel(pm);
+                r.label = lbl != null ? lbl.toString() : pkg;
+                r.icon = ri.loadIcon(pm);
+                rows.add(r);
             }
-        }
-        styleDialogButton(dialog.getButton(AlertDialog.BUTTON_POSITIVE), "#7FB3FF", "#2A2A2A");
-        styleDialogButton(dialog.getButton(AlertDialog.BUTTON_NEGATIVE), "#888888", "#2A2A2A");
+            rows.sort((a, b) -> String.CASE_INSENSITIVE_ORDER.compare(a.label, b.label));
+
+            runOnUiThread(() -> {
+                if (overlay == null) return;   /* the view was closed meanwhile */
+                for (int i = 0; i < rows.size(); i++) {
+                    Row r = rows.get(i);
+                    LinearLayout row = new LinearLayout(this);
+                    row.setOrientation(LinearLayout.HORIZONTAL);
+                    row.setGravity(Gravity.CENTER_VERTICAL);
+                    row.setPadding(0, dp(8), 0, dp(8));
+
+                    /* [toggle] [icon] [name] */
+                    final ToggleSwitch sw = new ToggleSwitch(this);
+                    sw.setChecked(ProtectedApps.isProtected(this, r.pkg));
+                    rowSwitches.add(sw);
+                    final String pkg = r.pkg;
+                    sw.setOnChangeListener((v, checked) -> {
+                        ProtectedApps.set(this, pkg, checked);
+                        android.util.Log.i("MongoIA", "protected app " + pkg + " -> " + checked);
+                        /* the protection changed: new session, so the log cannot mislead the model */
+                        startNewSession();
+                    });
+                    LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(dp(52), dp(30));
+                    tlp.setMargins(0, 0, dp(12), 0);
+                    row.addView(sw, tlp);
+
+                    android.widget.ImageView icon = new android.widget.ImageView(this);
+                    icon.setImageDrawable(r.icon);
+                    LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(36), dp(36));
+                    ilp.setMargins(0, 0, dp(12), 0);
+                    row.addView(icon, ilp);
+
+                    TextView name = new TextView(this);
+                    name.setText(r.label);
+                    name.setTextColor(Color.WHITE);
+                    name.setTextSize(15);
+                    name.setSingleLine(true);
+                    name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                    row.addView(name, new LinearLayout.LayoutParams(0,
+                            ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                    list.addView(row, new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                }
+                progress.setVisibility(View.GONE);
+                scroll.setVisibility(View.VISIBLE);
+            });
+        }, "protected-apps").start();
     }
 
     /* ----------------------------- Chat ----------------------------- */
@@ -529,7 +733,10 @@ public class MainActivity extends Activity {
         boolean atBottom = !logScroll.canScrollVertically(1);
         fadeHash = -1;
         logText.setText(logContent);
-        logText.post(this::applyTextFade);
+        logText.post(() -> {
+            applyTextFade();
+            updateScrollBar();
+        });
         if (atBottom) logScroll.post(() -> logScroll.fullScroll(View.FOCUS_DOWN));
     }
 
@@ -537,6 +744,27 @@ public class MainActivity extends Activity {
      * The text fades out while it crosses the waveform band in the middle of the view and
      * gets its colour back when it moves away (scrolling or resizing the view).
      */
+    /* scroll position and thumb size for the indicator drawn under the waveform lines */
+    private void updateScrollBar() {
+        if (logScroll == null || surface == null) return;
+        /* nothing to show while the chat (and its log) is hidden */
+        if (chatPanel == null || chatPanel.getVisibility() != View.VISIBLE) {
+            surface.queueEvent(() -> GLRenderer.setScroll(0f, 1f));
+            return;
+        }
+        View content = logScroll.getChildAt(0);
+        int contentH = content != null ? content.getHeight() : 0;
+        int viewH = logScroll.getHeight();
+        float pos = 0f, span = 1f;
+        if (viewH > 0 && contentH > viewH) {
+            span = (float) viewH / (float) contentH;
+            int range = contentH - viewH;
+            pos = range > 0 ? (float) logScroll.getScrollY() / range : 0f;
+        }
+        final float p = pos, sp = span;
+        surface.queueEvent(() -> GLRenderer.setScroll(p, sp));
+    }
+
     private void applyTextFade() {
         if (surface == null) return;
         android.text.Layout layout = logText.getLayout();
@@ -549,7 +777,7 @@ public class MainActivity extends Activity {
         int[] sf = new int[2];
         surface.getLocationOnScreen(sf);
         float centre = sf[1] + h * 0.5f;   /* centre of the waveform band, on screen */
-        float band = h * 0.10f;
+        float band = h * 0.22f;            /* shaded area: above and below the lines */
 
         int count = layout.getLineCount();
         float[] alphas = new float[count];
@@ -557,7 +785,9 @@ public class MainActivity extends Activity {
         for (int i = 0; i < count; i++) {
             float mid = lt[1] + (layout.getLineTop(i) + layout.getLineBottom(i)) * 0.5f;
             float d = Math.abs(mid - centre);
-            float a = Math.min(1f, Math.max(0f, (d - band * 0.30f) / (band * 0.70f)));
+            /* fully faded on the lines, then a darker shade that recovers slowly */
+            float a = Math.min(1f, Math.max(0f, (d - band * 0.25f) / (band * 0.75f)));
+            a = a * a * (3f - 2f * a) * 0.88f;
             alphas[i] = a;
             hash = hash * 31 + Math.round(a * 100f);
         }
@@ -1071,9 +1301,93 @@ public class MainActivity extends Activity {
         surface.onResume();
     }
 
+    /*
+     * Swipes on the window: in the top half (above the waveform) a swipe down shows the
+     * settings button and a swipe up hides it; in the bottom half a swipe up shows the chat
+     * (log + input bar) and a swipe down hides it.
+     */
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent ev) {
+        switch (ev.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                swipeStartX = ev.getX();
+                swipeStartY = ev.getY();
+                break;
+            case MotionEvent.ACTION_UP:
+                handleSwipe(ev.getX() - swipeStartX, ev.getY() - swipeStartY, swipeStartY);
+                break;
+        }
+        return super.dispatchTouchEvent(ev);
+    }
+
+    private void handleSwipe(float dx, float dy, float startY) {
+        if (overlay != null) return;
+        int h = getWindow().getDecorView().getHeight();
+        if (h <= 0) return;
+        if (Math.abs(dy) < dp(70) || Math.abs(dy) <= Math.abs(dx)) return;
+        boolean down = dy > 0;
+        boolean upper = startY < h * 0.5f;
+        if (upper) {
+            setSettingsVisible(down);
+        } else {
+            setChatVisible(!down);
+        }
+    }
+
+    private void setSettingsVisible(boolean visible) {
+        if (settingsButton == null) return;
+        if (visible == (settingsButton.getVisibility() == View.VISIBLE)) return;
+        android.util.Log.i("MongoIA", "settings button " + (visible ? "shown" : "hidden"));
+        settingsButton.animate().cancel();
+        if (visible) {
+            settingsButton.setAlpha(0f);
+            settingsButton.setVisibility(View.VISIBLE);
+            settingsButton.animate().alpha(1f).setDuration(160).start();
+        } else {
+            settingsButton.animate().alpha(0f).setDuration(160)
+                    .withEndAction(() -> settingsButton.setVisibility(View.INVISIBLE)).start();
+        }
+    }
+
+    private void setChatVisible(boolean visible) {
+        if (chatPanel == null || inputBar == null) return;
+        boolean shown = chatPanel.getVisibility() == View.VISIBLE;
+        if (visible == shown) return;
+        android.util.Log.i("MongoIA", "chat panel " + (visible ? "shown" : "hidden"));
+        if (!visible) {
+            /* hide the keyboard too */
+            android.view.inputmethod.InputMethodManager imm =
+                    (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+            if (imm != null) imm.hideSoftInputFromWindow(logText.getWindowToken(), 0);
+            input.clearFocus();
+        }
+        for (View v : new View[]{chatPanel, inputBar}) {
+            v.animate().cancel();
+            if (visible) {
+                v.setAlpha(0f);
+                v.setVisibility(View.VISIBLE);
+                v.animate().alpha(1f).setDuration(180).start();
+            } else {
+                v.animate().alpha(0f).setDuration(180)
+                        .withEndAction(() -> v.setVisibility(View.GONE)).start();
+            }
+        }
+        if (visible) {
+            applyTextFade();
+            updateScrollBar();
+        } else if (surface != null) {
+            /* no scroll indicator while the chat is hidden */
+            surface.queueEvent(() -> GLRenderer.setScroll(0f, 1f));
+        }
+    }
+
     /* Back = new conversation: the session is reset and the chat log is cleared */
     @Override
     public void onBackPressed() {
+        if (overlay != null) {
+            closeOverlay();
+            return;
+        }
         /* the assistant's own global "back" tool call is not the new-conversation gesture */
         if (!MongoAccessibilityService.isSelfBack()) startNewSession();
         /* when MongoIA is the default Home app there is nothing behind: stay on the new session */

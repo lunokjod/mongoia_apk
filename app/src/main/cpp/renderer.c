@@ -18,6 +18,8 @@ static volatile float thinking = 0.0f;
 static float smoothThink = 0.0f;
 static volatile float listening = 0.0f;
 static float smoothListen = 0.0f;
+static volatile float scrollPos = 0.0f;   /* 0 = top, 1 = bottom */
+static volatile float scrollSpan = 1.0f;  /* visible fraction (1 = nothing to scroll) */
 
 /* real spectrum: one 0..1 height per frequency band (fixed x positions, no scrolling),
    uploaded as a NSIG x 1 texture */
@@ -36,6 +38,7 @@ static GLuint quadVbo = 0;
 /* programs */
 static GLuint progWave = 0, progBlur = 0, progComp = 0;
 static GLint wPos = -1, wTime = -1, wLevel = -1, wSpeak = -1, wPx = -1, wSig = -1, wThink = -1, wRes = -1, wListen = -1;
+static GLint wScroll = -1, wSpan = -1;
 static GLint bPos = -1, bTex = -1, bTexel = -1, bDir = -1;
 static GLint cPos = -1, cScene = -1, cBloom = -1, cRes = -1, cTime = -1;
 
@@ -60,6 +63,8 @@ static const char *FS_WAVE =
     "uniform float uSpeak;\n"
     "uniform float uThink;\n"
     "uniform float uListen;\n"
+    "uniform float uScroll;\n"
+    "uniform float uSpan;\n"
     "uniform float uPx;\n"
     "uniform vec2 uRes;\n"
     "uniform sampler2D uSig;\n"
@@ -79,6 +84,15 @@ static const char *FS_WAVE =
     "  float idleEnv = 1.0;\n"
     "\n"
     "  vec3 col = vec3(0.0);\n"
+    "  /* chat scroll indicator, drawn first so the waveform lines pass over it */\n"
+    "  if (uSpan < 0.999) {\n"
+    "    float topY = 1.0 - uScroll;\n"
+    "    float botY = topY - uSpan;\n"
+    "    float inY = smoothstep(botY - 0.010, botY + 0.010, vUv.y)\n"
+    "              * (1.0 - smoothstep(topY - 0.010, topY + 0.010, vUv.y));\n"
+    "    float inX = smoothstep(0.958, 0.965, vUv.x) * (1.0 - smoothstep(0.978, 0.985, vUv.x));\n"
+    "    col += vec3(0.40, 0.60, 0.85) * inX * inY * 0.50;\n"
+    "  }\n"
     "  for (int i = 0; i < 9; i++) {\n"
     "    float fi = float(i);\n"
     "    float sgn = (i < 5) ? 1.0 : -1.0;\n"
@@ -273,6 +287,8 @@ static void initGL(void) {
     wThink = glGetUniformLocation(progWave, "uThink");
     wRes = glGetUniformLocation(progWave, "uRes");
     wListen = glGetUniformLocation(progWave, "uListen");
+    wScroll = glGetUniformLocation(progWave, "uScroll");
+    wSpan = glGetUniformLocation(progWave, "uSpan");
 
     bPos = glGetAttribLocation(progBlur, "aPos");
     bTex = glGetUniformLocation(progBlur, "uTex");
@@ -368,6 +384,17 @@ Java_com_mongoia_app_GLRenderer_nativeSetSpectrum(JNIEnv *env, jobject thiz, jfl
 }
 
 JNIEXPORT void JNICALL
+Java_com_mongoia_app_GLRenderer_nativeSetScroll(JNIEnv *env, jobject thiz, jfloat pos, jfloat span) {
+    (void)env; (void)thiz;
+    if (pos < 0.0f) pos = 0.0f;
+    if (pos > 1.0f) pos = 1.0f;
+    if (span < 0.02f) span = 0.02f;
+    if (span > 1.0f) span = 1.0f;
+    scrollPos = pos;
+    scrollSpan = span;
+}
+
+JNIEXPORT void JNICALL
 Java_com_mongoia_app_GLRenderer_nativeSetListening(JNIEnv *env, jobject thiz, jfloat v) {
     (void)env; (void)thiz;
     listening = v > 0.0f ? 1.0f : 0.0f;
@@ -440,8 +467,14 @@ Java_com_mongoia_app_GLRenderer_nativeDraw(JNIEnv *env, jobject thiz) {
         if (lv > 0.0f) {
             for (int i = 0; i < NSIG; i++) {
                 float x = (float)i / (float)(NSIG - 1);
-                float bump = 0.55f + 0.45f * sinf(x * 9.0f + timeS * 3.1f) * sinf(x * 4.3f - timeS * 2.3f);
-                float v = lv * bump;
+                /* same layout as the real spectrum: tallest in the centre (voice range),
+                   low at the edges */
+                float dxc = (x - 0.5f) / 0.30f;
+                float shape = expf(-dxc * dxc);
+                float wob = 0.75f + 0.25f * sinf(x * 22.0f + timeS * 5.0f)
+                                  * sinf(x * 13.0f - timeS * 3.0f);
+                float v = lv * shape * wob * 1.6f;
+                if (v > 1.0f) v = 1.0f;
                 if (v > spec[i]) spec[i] = v;
             }
             pendingNew = 0;
@@ -459,6 +492,8 @@ Java_com_mongoia_app_GLRenderer_nativeDraw(JNIEnv *env, jobject thiz) {
     glUniform1f(wSpeak, talk);
     glUniform1f(wThink, smoothThink);
     glUniform1f(wListen, smoothListen);
+    glUniform1f(wScroll, scrollPos);
+    glUniform1f(wSpan, scrollSpan);
     glUniform1f(wPx, 2.0f / (float)sceneW);
     glUniform2f(wRes, (float)sceneW, (float)sceneH);
     glActiveTexture(GL_TEXTURE0);

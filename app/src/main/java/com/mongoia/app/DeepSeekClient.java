@@ -77,8 +77,9 @@ public final class DeepSeekClient {
             + "If the user asks which options or permissions you have enabled, use get_accessibility_status "
             + "(first via search_tool). After running the tools, briefly confirm the result. "
             + "The previous chat sessions are kept on the phone: with search_tool you can load list_sessions "
-            + "(id, title, first and last date), search_sessions (find text in the history) and read_session "
-            + "(read a whole conversation; it also resumes it, so the following messages go on in that session). "
+            + "(id, title, first and last date), search_sessions (find text in the history), read_session "
+            + "(read a whole conversation; it also resumes it, so the following messages go on in that session) "
+            + "and delete_session (delete a session, after confirming with the user). "
             + "Use them when the user refers to something talked about before, asks to continue an old "
             + "conversation or wants to find something in the history.";
 

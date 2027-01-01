@@ -12,6 +12,7 @@ public class MongoAccessibilityService extends AccessibilityService {
 
     private static volatile MongoAccessibilityService instance;
     private static volatile long selfBackAt;
+    private static volatile String foregroundPackage;
 
     public static MongoAccessibilityService get() {
         return instance;
@@ -46,6 +47,16 @@ public class MongoAccessibilityService extends AccessibilityService {
 
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
+        if (event == null) return;
+        if (event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            CharSequence pkg = event.getPackageName();
+            if (pkg != null) foregroundPackage = pkg.toString();
+        }
+    }
+
+    /** Package of the app currently on screen (last window that changed), or null. */
+    public static String foregroundPackage() {
+        return foregroundPackage;
     }
 
     @Override

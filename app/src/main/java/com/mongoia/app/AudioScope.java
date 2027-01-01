@@ -70,15 +70,22 @@ public final class AudioScope {
         int bins = re.length / 2;
         /* the Visualizer reports the sampling rate in milliHertz (44100000 = 44.1 kHz) */
         float nyq = rate / 2000f;
-        float fMin = 100f;
+        float fMin = 90f;
         float fMax = Math.min(11000f, nyq);
-        float step = (fMax - fMin) / BANDS;
+        /* the centre of the strip holds the frequency where a voice carries most of its
+           energy (fundamental + first formants, a few hundred Hz) */
+        float fCentre = Math.min(450f, nyq * 0.5f);
         float peak = 0f;
         for (int b = 0; b < BANDS; b++) {
-            float f0 = fMin + step * b;
-            float f1 = f0 + step;
-            int i0 = Math.max(1, (int) Math.round(f0 / nyq * bins));
-            int i1 = Math.min(bins, Math.max(i0 + 1, (int) Math.round(f1 / nyq * bins)));
+            /* voice-centred layout: the bands in the middle of the strip are the
+               frequencies a voice uses most (around 1 kHz); the edges are the extremes
+               (90 Hz on the left, 11 kHz on the right) */
+            float f0 = voiceFreq((float) b / BANDS, fCentre, fMin, fMax);
+            float f1 = voiceFreq((float) (b + 1) / BANDS, fCentre, fMin, fMax);
+            float lo = Math.min(f0, f1);
+            float hi = Math.max(f0, f1);
+            int i0 = Math.max(1, (int) Math.round(lo / nyq * bins));
+            int i1 = Math.min(bins, Math.max(i0 + 1, (int) Math.round(hi / nyq * bins)));
             float sum = 0f;
             for (int k = i0; k < i1; k++) sum += re[k] * re[k] + im[k] * im[k];
             float mag = (float) Math.sqrt(sum / (i1 - i0));
@@ -107,6 +114,18 @@ public final class AudioScope {
         }
         GLRenderer.setSpectrum(bands);
         GLRenderer.setRecording(Math.min(1f, level * 1.6f));
+    }
+
+    /*
+     * Frequency for a position on the strip: x = 0.5 is the centre (fCentre), x = 0 the
+     * lowest (fMin) and x = 1 the highest (fMax). Logarithmic like the ear, and with the
+     * exponent 1.5 so the bands are denser (more resolution) near the centre, where the
+     * voice lives, and sparser towards the extremes.
+     */
+    private static float voiceFreq(float x, float fCentre, float fMin, float fMax) {
+        float d = (float) Math.pow(Math.abs(x - 0.5f) * 2f, 1.5f);
+        if (x < 0.5f) return (float) (fCentre * Math.pow(fMin / fCentre, d));
+        return (float) (fCentre * Math.pow(fMax / fCentre, d));
     }
 
     /** In-place radix-2 FFT (n must be a power of two). */

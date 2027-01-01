@@ -103,7 +103,10 @@ public final class PhoneTools {
 
     static {
         add(new Tool("open_app",
-                "Open an application installed on the phone by its name or package.",
+                "Open an application installed on the phone by its name or package. The result says "
+                        + "whether the app is controllable by you or PROTECTED (then you can only launch "
+                        + "it: its screen, notifications and content cannot be read and it cannot be "
+                        + "tapped or typed into).",
                 "obrir app aplicacio programa llançar iniciar launch open start",
                 """
                 {"type":"object","properties":{"app":{"type":"string","description":"App name as the user calls it (e.g. 'WhatsApp', 'Camera', 'Settings') or its package name."}},"required":["app"]}
@@ -111,7 +114,9 @@ public final class PhoneTools {
                 PhoneTools::openApp));
 
         add(new Tool("list_apps",
-                "List the applications installed on the phone, optionally filtered by name or type (e.g. browsers).",
+                "List the applications installed on the phone, optionally filtered by name or type "
+                        + "(e.g. browsers). Apps marked [protected] can only be launched: you cannot "
+                        + "read their screen or notifications nor interact with them.",
                 "llistar llistar apps aplicacions instal·lades instalades aplicaciones navegadors navegadores browsers chrome firefox quines apps hi ha installed list",
                 """
                 {"type":"object","properties":{"query":{"type":"string","description":"Optional filter: part of an app name, or a type like 'navegadors'/'browsers'."}}}
@@ -334,6 +339,15 @@ public final class PhoneTools {
                 """,
                 PhoneTools::readSession));
 
+        add(new Tool("delete_session",
+                "Delete a previous chat session (it cannot be undone). Accepts the session id from "
+                        + "list_sessions/search_sessions or the date of its first message.",
+                "esborrar eliminar borrar suprimeix treure sessio conversa xat historial delete remove session chat",
+                """
+                {"type":"object","properties":{"id":{"type":"string","description":"Session id (from list_sessions/search_sessions) or the date of its first message, e.g. 2027-01-01."}},"required":["id"]}
+                """,
+                PhoneTools::deleteSession));
+
         add(new Tool("search_sessions",
                 "Search text in the previous chat sessions (titles and messages) and return the matching "
                         + "sessions with a snippet of each hit.",
@@ -363,6 +377,24 @@ public final class PhoneTools {
             if (LOADED.contains(t.name) && requirementMet(ctx, t)) arr.put(toolDef(t));
         }
         return arr;
+    }
+
+    /* the app on screen, either from the active window or from the last window event */
+    private static String foregroundPackage(MongoAccessibilityService svc) {
+        try {
+            AccessibilityNodeInfo root = svc.getRootInActiveWindow();
+            if (root != null && root.getPackageName() != null) {
+                return root.getPackageName().toString();
+            }
+        } catch (Exception ignored) {}
+        return MongoAccessibilityService.foregroundPackage();
+    }
+
+    /* blocks any interaction/read when the app on screen is protected */
+    private static String protectedScreenGuard(Context ctx, MongoAccessibilityService svc) {
+        String pkg = foregroundPackage(svc);
+        if (ProtectedApps.isProtected(ctx, pkg)) return ProtectedApps.blockedMessage(ctx, pkg);
+        return null;
     }
 
     private static boolean requirementMet(Context ctx, Tool t) {
@@ -419,7 +451,7 @@ public final class PhoneTools {
                 + "fields (type_text), press enter/search/delete, and read or "
                 + "clear notifications. You can also check which control options are enabled or disabled "
                 + "(accessibility, notification access) and how to enable them, consult the previous chat "
-                + "sessions kept on the phone (list them, search text in them, or read/resume one), and show "
+                + "sessions kept on the phone (list them, search text in them, read/resume one or delete one), and show "
                 + "images to the user in the chat (show_image: URL, file or latest screenshot/photo). "
                 + "Call this tool first with a short "
                 + "query describing the action; the matching tools are returned and become available for you to "
@@ -453,7 +485,7 @@ public final class PhoneTools {
         return "apps/URLs, calls/SMS, maps, alarms/timers, volume, brightness, flashlight, "
                 + "settings (wifi, bluetooth...), media, camera, device status, "
                 + "accessibility (global actions, inspect screen, tap by text, type text), notifications, "
-                + "previous chat sessions (list, read/resume and search), images (show to the user, analyze)";
+                + "previous chat sessions (list, read/resume, search and delete), images (show to the user, analyze)";
     }
 
     /* --------------------------------- Cerca --------------------------------- */
@@ -609,9 +641,19 @@ public final class PhoneTools {
             String list = available.length() > 500 ? available.substring(0, 500) + "..." : available.toString();
             return "No app named '" + query + "'. Available apps: " + list;
         }
+        /* protected apps can still be opened: the protection only blocks reading them */
         Intent launch = pm.getLaunchIntentForPackage(bestPkg);
         if (launch == null) return "Could not open the app " + bestLabel;
-        return start(ctx, launch, "App opened: " + bestLabel);
+        String ok = "App opened: " + bestLabel;
+        if (ProtectedApps.isProtected(ctx, bestPkg)) {
+            ok += " (" + bestPkg + ") — PROTECTED: you can only launch it. Its screen, its "
+                    + "notifications and its content cannot be read, it cannot be captured and you "
+                    + "cannot tap or type into it; do not try to inspect or control it. Tell the user "
+                    + "that this app is protected.";
+        } else {
+            ok += " (" + bestPkg + ") — controllable: you can inspect its screen and interact with it.";
+        }
+        return start(ctx, launch, ok);
     }
 
     private static int commonPrefix(String a, String b) {
@@ -639,6 +681,7 @@ public final class PhoneTools {
         for (ResolveInfo ri : apps) {
             String pkg = ri.activityInfo.packageName;
             if (!seen.add(pkg)) continue;
+            /* protected apps are listed too: they can be launched, just not read */
             String label = String.valueOf(ri.loadLabel(pm));
             String nl = norm(label);
             String np = norm(pkg);
@@ -654,7 +697,7 @@ public final class PhoneTools {
             } else if (!q.isEmpty() && !nl.contains(q) && !np.contains(q)) {
                 continue;
             }
-            names.add(label + " (" + pkg + ")");
+            names.add(label + " (" + pkg + ")" + (ProtectedApps.isProtected(ctx, pkg) ? " [protected]" : ""));
         }
         Collections.sort(names, String.CASE_INSENSITIVE_ORDER);
         if (names.isEmpty()) {
@@ -970,6 +1013,10 @@ public final class PhoneTools {
                 return "Error: unknown action '" + action + "'. Actions: back, home, recents, notifications, "
                         + "quick_settings, lock_screen, screenshot, power_dialog, split_screen.";
         }
+        if (code == AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT) {
+            String guard = protectedScreenGuard(ctx, svc);
+            if (guard != null) return guard;
+        }
         /* our own back must not be taken for the user's "new conversation" gesture */
         if (code == AccessibilityService.GLOBAL_ACTION_BACK) MongoAccessibilityService.noteSelfBack();
         boolean ok = svc.performGlobalAction(code);
@@ -981,11 +1028,13 @@ public final class PhoneTools {
         MongoAccessibilityService svc = accessibilityService();
         if (svc == null) return accessibilityNotConnectedMessage();
         try {
+            String guard = protectedScreenGuard(ctx, svc);
+            if (guard != null) return guard;
             AccessibilityNodeInfo root = svc.getRootInActiveWindow();
             if (root == null) return "Cannot read the current screen (no active window).";
             String pkg = root.getPackageName() != null ? root.getPackageName().toString() : "?";
             List<String> lines = new ArrayList<>();
-            collectNodes(root, lines, 0);
+            collectNodes(ctx, root, lines, 0);
             if (lines.isEmpty()) return "The current screen (" + pkg + ") has no readable texts.";
             StringBuilder sb = new StringBuilder("Current screen (").append(pkg).append("):\n");
             int limit = Math.min(lines.size(), 60);
@@ -997,8 +1046,10 @@ public final class PhoneTools {
         }
     }
 
-    private static void collectNodes(AccessibilityNodeInfo node, List<String> lines, int depth) {
+    private static void collectNodes(Context ctx, AccessibilityNodeInfo node, List<String> lines, int depth) {
         if (node == null || depth > 30 || lines.size() > 200) return;
+        if (node.getPackageName() != null
+                && ProtectedApps.isProtected(ctx, node.getPackageName().toString())) return;
         CharSequence text = node.getText();
         CharSequence desc = node.getContentDescription();
         String t = text != null ? text.toString().trim() : "";
@@ -1020,7 +1071,7 @@ public final class PhoneTools {
             lines.add(line.toString());
         }
         for (int i = 0; i < node.getChildCount(); i++) {
-            collectNodes(node.getChild(i), lines, depth + 1);
+            collectNodes(ctx, node.getChild(i), lines, depth + 1);
         }
     }
 
@@ -1031,6 +1082,8 @@ public final class PhoneTools {
         String query = args.optString("text", "").trim();
         if (query.isEmpty()) return "Error: the element text is required.";
         try {
+            String guard = protectedScreenGuard(ctx, svc);
+            if (guard != null) return guard;
             AccessibilityNodeInfo root = svc.getRootInActiveWindow();
             if (root == null) return "Cannot read the current screen.";
             String q = norm(query);
@@ -1080,6 +1133,8 @@ public final class PhoneTools {
         int x = args.optInt("x", -1);
         int y = args.optInt("y", -1);
         if (x < 0 || y < 0) return "Error: invalid coordinates.";
+        String guard = protectedScreenGuard(ctx, svc);
+        if (guard != null) return guard;
         return tapGesture(svc, x, y)
                 ? "Done: tapped at (" + x + ", " + y + ")"
                 : "Could not tap at (" + x + ", " + y + ").";
@@ -1141,6 +1196,8 @@ public final class PhoneTools {
         if (!DeviceAccess.isAccessibilityEnabled(ctx)) return accessibilityDisabledMessage();
         MongoAccessibilityService svc = accessibilityService();
         if (svc == null) return accessibilityNotConnectedMessage();
+        String guard = protectedScreenGuard(ctx, svc);
+        if (guard != null) return guard;
         String text = args.optString("text", "");
         String field = args.optString("field", "").trim();
         boolean append = args.has("replace") && !args.optBoolean("replace", true);
@@ -1190,6 +1247,8 @@ public final class PhoneTools {
         if (!DeviceAccess.isAccessibilityEnabled(ctx)) return accessibilityDisabledMessage();
         MongoAccessibilityService svc = accessibilityService();
         if (svc == null) return accessibilityNotConnectedMessage();
+        String guard = protectedScreenGuard(ctx, svc);
+        if (guard != null) return guard;
         String key = args.optString("key", "").toLowerCase(Locale.ROOT);
         try {
             if ("back".equals(key) || "home".equals(key) || "recents".equals(key)) {
@@ -1240,10 +1299,16 @@ public final class PhoneTools {
             StatusBarNotification[] nodes = listener.getActiveNotifications();
             if (nodes == null || nodes.length == 0) return "No active notifications.";
             PackageManager pm = ctx.getPackageManager();
-            StringBuilder sb = new StringBuilder("Active notifications (").append(nodes.length).append("):\n");
-            int limit = Math.min(nodes.length, 25);
+            List<StatusBarNotification> visible = new ArrayList<>();
+            for (StatusBarNotification sbn : nodes) {
+                if (ProtectedApps.isProtected(ctx, sbn.getPackageName())) continue;
+                visible.add(sbn);
+            }
+            if (visible.isEmpty()) return "No active notifications.";
+            StringBuilder sb = new StringBuilder("Active notifications (").append(visible.size()).append("):\n");
+            int limit = Math.min(visible.size(), 25);
             for (int i = 0; i < limit; i++) {
-                StatusBarNotification sbn = nodes[i];
+                StatusBarNotification sbn = visible.get(i);
                 String app = sbn.getPackageName();
                 try {
                     CharSequence label = pm.getApplicationLabel(pm.getApplicationInfo(app, 0));
@@ -1261,7 +1326,7 @@ public final class PhoneTools {
                 if (text != null) sb.append(": ").append(text);
                 sb.append("\n");
             }
-            if (nodes.length > limit) sb.append("... i ").append(nodes.length - limit).append(" more\n");
+            if (visible.size() > limit) sb.append("... i ").append(visible.size() - limit).append(" more\n");
             return sb.toString();
         } catch (Exception e) {
             return "Error reading notifications: " + e.getClass().getSimpleName() + ": " + e.getMessage();
@@ -1286,6 +1351,7 @@ public final class PhoneTools {
             if (nodes != null) {
                 for (StatusBarNotification sbn : nodes) {
                     if (ctx.getPackageName().equals(sbn.getPackageName())) continue;
+                    if (ProtectedApps.isProtected(ctx, sbn.getPackageName())) continue;
                     listener.cancelNotification(sbn.getKey());
                     count++;
                 }
@@ -1334,6 +1400,20 @@ public final class PhoneTools {
         return "Session " + s.id + " \"" + (s.title.isEmpty() ? "(untitled)" : s.title) + "\" resumed"
                 + " (first " + Sessions.date(s.created) + ", last " + Sessions.date(s.updated)
                 + ", " + Sessions.turns(s) + " turns):\n" + (body.isEmpty() ? "(empty)" : body);
+    }
+
+    private static String deleteSession(Context ctx, JSONObject args) {
+        String id = args.optString("id", "").trim();
+        Sessions.Session s = Sessions.find(ctx, id);
+        if (s == null) s = Sessions.findByDay(ctx, id);
+        if (s == null) {
+            return "Error: no session '" + id + "'. Use list_sessions or search_sessions to get a valid id.";
+        }
+        String title = s.title.isEmpty() ? "(untitled)" : s.title;
+        boolean ok = Sessions.delete(ctx, s.id);
+        if (!ok) return "Error: could not delete the session " + s.id + ".";
+        return "Session " + s.id + " \"" + title + "\" deleted (first " + Sessions.date(s.created)
+                + ", " + Sessions.turns(s) + " turns).";
     }
 
     private static String searchSessions(Context ctx, JSONObject args) {

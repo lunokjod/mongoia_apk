@@ -1,0 +1,84 @@
+package com.mongoia.app;
+
+import android.content.Context;
+
+import java.util.HashSet;
+import java.util.Set;
+
+/**
+ * Apps the assistant is not allowed to see or touch: their notifications are hidden from
+ * the model, their screen cannot be inspected or captured and no taps/typing go into them.
+ * The assistant may still open them (open_app).
+ *
+ * By default every app is protected; the user unprotects the ones the assistant may read.
+ */
+public final class ProtectedApps {
+
+    private static final String PREFS = "mongoia";
+    private static final String KEY_ALL = "protect_all";          /* default true */
+    private static final String KEY_ALLOWED = "allowed_apps";     /* not protected when all is default */
+    private static final String KEY_PROTECTED = "protected_apps"; /* protected when all is off */
+
+    private ProtectedApps() {}
+
+    private static synchronized Set<String> read(Context ctx, String key) {
+        Set<String> stored = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getStringSet(key, null);
+        return stored == null ? new HashSet<>() : new HashSet<>(stored);
+    }
+
+    private static synchronized void write(Context ctx, String key, Set<String> set) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putStringSet(key, set).apply();
+    }
+
+    /** true when the default is "everything protected" (the initial state). */
+    public static boolean isDefaultProtected(Context ctx) {
+        return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getBoolean(KEY_ALL, true);
+    }
+
+    public static boolean isProtected(Context ctx, String pkg) {
+        if (pkg == null || pkg.isEmpty()) return false;
+        if (isDefaultProtected(ctx)) return !read(ctx, KEY_ALLOWED).contains(pkg);
+        return read(ctx, KEY_PROTECTED).contains(pkg);
+    }
+
+    /** Switches one app on (protected) or off (the assistant may read it). */
+    public static synchronized void set(Context ctx, String pkg, boolean on) {
+        if (pkg == null || pkg.isEmpty()) return;
+        if (isDefaultProtected(ctx)) {
+            Set<String> allowed = read(ctx, KEY_ALLOWED);
+            if (on) allowed.remove(pkg); else allowed.add(pkg);
+            write(ctx, KEY_ALLOWED, allowed);
+        } else {
+            Set<String> prot = read(ctx, KEY_PROTECTED);
+            if (on) prot.add(pkg); else prot.remove(pkg);
+            write(ctx, KEY_PROTECTED, prot);
+        }
+    }
+
+    /** "Protect all" switch: on = every app protected, off = none protected. */
+    public static synchronized void setAll(Context ctx, boolean protectAll) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_ALL, protectAll)
+                .putStringSet(KEY_ALLOWED, new HashSet<>())
+                .putStringSet(KEY_PROTECTED, new HashSet<>())
+                .apply();
+    }
+
+    /** Message the tools return when they hit a protected app. */
+    static String blockedMessage(Context ctx, String pkg) {
+        String name = pkg;
+        try {
+            android.content.pm.PackageManager pm = ctx.getPackageManager();
+            CharSequence label = pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0));
+            if (label != null) name = label.toString();
+        } catch (Exception ignored) {}
+        return "Error: " + name + " (" + pkg + ") is a PROTECTED app. The user has asked that "
+                + "MongoIA does not read its notifications, its screen or its content, does not "
+                + "take screenshots of it and does not touch it (it may only be opened). Tell the "
+                + "user that this app is protected and cannot be accessed.";
+    }
+}

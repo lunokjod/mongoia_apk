@@ -138,6 +138,16 @@ public final class Sessions {
         return out;
     }
 
+    /** Deletes a stored session. If it is the one in use, the conversation starts a new one. */
+    public static synchronized boolean delete(Context ctx, String id) {
+        if (id == null || id.isEmpty()) return false;
+        File f = new File(dir(ctx), id + ".json");
+        boolean ok = f.exists() && f.delete();
+        if (ok && active != null && id.equals(active.id)) active = null;
+        if (id.equals(pendingResumeId)) pendingResumeId = null;
+        return ok;
+    }
+
     public static Session find(Context ctx, String id) {
         if (id == null || id.isEmpty()) return null;
         for (Session s : all(ctx)) {

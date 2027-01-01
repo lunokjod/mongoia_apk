@@ -39,6 +39,11 @@ public class GLRenderer implements GLSurfaceView.Renderer {
         nativeSetSpeaking(level);
     }
 
+    /** scroll indicator, drawn by the renderer under the waveform lines */
+    public static void setScroll(float pos, float span) {
+        nativeSetScroll(pos, span);
+    }
+
     /** true while the microphone is recording (the lines show the listening state) */
     public static void setListening(boolean on) {
         nativeSetListening(on ? 1f : 0f);
@@ -60,6 +65,7 @@ public class GLRenderer implements GLSurfaceView.Renderer {
     private static native void nativeSetSpectrum(float[] bands);
     private static native void nativeSetThinking(float level);
     private static native void nativeSetListening(float level);
+    private static native void nativeSetScroll(float pos, float span);
     private static native void nativeResize(int w, int h);
     private static native void nativeDraw();
 }
