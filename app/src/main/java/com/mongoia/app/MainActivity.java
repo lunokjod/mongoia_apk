@@ -32,6 +32,7 @@ public class MainActivity extends Activity {
     private static final int REQ_AUDIO = 1001;
     private static final int REQ_LOC = 1002;
     private static final int REQ_IMAGES = 1003;
+    private static final int REQ_SPEECH = 1004;
 
     private GLSurfaceView surface;
     private TextView answer;
@@ -633,8 +634,8 @@ public class MainActivity extends Activity {
         }
         if (listening) return;
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            appendLog(getString(R.string.speech_not_available));
             logSttState("unavailable");
+            startVoiceInputActivity();
             return;
         }
         /* created once and kept: creating it per press cold-starts the recognition service */
@@ -725,6 +726,41 @@ public class MainActivity extends Activity {
                 + SpeechRecognizer.isRecognitionAvailable(this)
                 + " service=" + android.provider.Settings.Secure.getString(
                         getContentResolver(), "voice_recognition_service"));
+    }
+
+    /*
+     * No recognizer bound to the app (isRecognitionAvailable() is false): fall back to the
+     * system voice input dialog. It is the same voice service, but opened by our gesture
+     * instead of the keyboard's microphone.
+     */
+    private void startVoiceInputActivity() {
+        String lang = new SharedPreferencesHelper(this).getString("lang", "ca-ES");
+        android.content.Intent intent = new android.content.Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang);
+        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, lang);
+        intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
+        try {
+            startActivityForResult(intent, REQ_SPEECH);
+        } catch (android.content.ActivityNotFoundException e) {
+            android.util.Log.i("MongoIA", "stt no voice input activity: " + e);
+            appendLog(getString(R.string.speech_not_available));
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, android.content.Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_SPEECH) return;
+        if (resultCode != RESULT_OK || data == null) return; /* cancelled */
+        ArrayList<String> list = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
+        String text = (list != null && !list.isEmpty()) ? list.get(0) : "";
+        if (text.isEmpty()) {
+            appendLog(noHeardMsg());
+            return;
+        }
+        input.setText(text);
+        send(true);
     }
 
     /*

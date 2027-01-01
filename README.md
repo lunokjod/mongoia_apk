@@ -63,6 +63,7 @@ Voice assistant with a 3D figure at the centre, speech transcription (STT), Deep
 - If an `onError` arrives after `onResults` (typical residual error of `stopListening`) or after the gesture was cancelled, it is ignored.
 - Failures are shown in the chat with the error name (`network`, `no match`, `busy`, `language not supported`, `language unavailable`, …) and logged: `adb logcat -s MongoIA` prints, on every start, the language, `SpeechRecognizer.isRecognitionAvailable()` and the `voice_recognition_service` in use.
 - **Android 11 (API 30)**: package visibility hides the recognition service unless the manifest declares `<queries><intent><action android:name="android.speech.RecognitionService"/></intent></queries>` (it does). Beyond that, recognition needs a default voice input service on the phone (Google) with microphone permission and a supported language — Catalan (`ca-ES`) is the app default.
+- When `SpeechRecognizer.isRecognitionAvailable()` is false (no recognizer bound to the app), the hold gesture falls back to the system voice input dialog (`RecognizerIntent.ACTION_RECOGNIZE_SPEECH` + `onActivityResult`): the same voice service, opened by our gesture instead of the keyboard microphone. If no activity handles it, the "speech recognition is not available" message is shown.
 - Leaving the app (permission dialog, home) cancels the recording instead of sending a half utterance.
 
 ### Images
