@@ -201,6 +201,7 @@ final class CastController {
         String clean = url.trim();
         String target = clean;
         String localName = null;
+        File local = null;
         if (clean.startsWith("http://") || clean.startsWith("https://")) {
             /* the Chromecast fetches the media: http is fine on the local network, anything
                else has to be https */
@@ -209,7 +210,7 @@ final class CastController {
             }
         } else {
             /* a file of the phone: it is served on the Wi-Fi for the Chromecast to fetch */
-            File local = PhoneTools.castFile(ctx, clean);
+            local = PhoneTools.castFile(ctx, clean);
             if (local == null || !local.isFile()) {
                 return "Error: no such file: " + clean + ". Give an https URL or a path of a file "
                         + "on the phone (e.g. Download/MongoIA/song.mp3).";
@@ -246,8 +247,22 @@ final class CastController {
         boolean audio = type.startsWith("audio/");
         MediaMetadata metadata = new MediaMetadata(audio
                 ? MediaMetadata.MEDIA_TYPE_MUSIC_TRACK : MediaMetadata.MEDIA_TYPE_MOVIE);
+        /* the tags of the file go to the television as the metadata of what is playing: the title
+           the user gave wins, then the tag, then the file name */
+        MediaTags tags = local != null ? MediaTags.read(local) : new MediaTags();
         String shown = title == null ? "" : title.trim();
+        if (shown.isEmpty()) shown = tags.title;
+        if (shown.isEmpty() && localName != null) shown = localName;
         if (!shown.isEmpty()) metadata.putString(MediaMetadata.KEY_TITLE, shown);
+        if (!tags.artist.isEmpty()) metadata.putString(MediaMetadata.KEY_ARTIST, tags.artist);
+        if (!tags.album.isEmpty()) metadata.putString(MediaMetadata.KEY_ALBUM_TITLE, tags.album);
+        if (!tags.albumArtist.isEmpty()) {
+            metadata.putString(MediaMetadata.KEY_ALBUM_ARTIST, tags.albumArtist);
+        }
+        if (!tags.composer.isEmpty()) metadata.putString(MediaMetadata.KEY_COMPOSER, tags.composer);
+        putNumber(metadata, MediaMetadata.KEY_TRACK_NUMBER, tags.track);
+        putNumber(metadata, MediaMetadata.KEY_DISC_NUMBER, tags.disc);
+        putYear(metadata, MediaMetadata.KEY_RELEASE_DATE, tags.year);
         MediaInfo info = new MediaInfo.Builder(target)
                 .setStreamType(MediaInfo.STREAM_TYPE_BUFFERED)
                 .setContentType(type)
@@ -266,7 +281,8 @@ final class CastController {
         if (failure != null) return failure;
         String label = shown.isEmpty() ? (localName != null ? localName : clean) : shown;
         remember(ctx, label);
-        return "Playing " + label + " on " + device + " (" + type + ").";
+        String by = tags.artist.isEmpty() ? "" : " by " + tags.artist;
+        return "Playing " + label + by + " on " + device + " (" + type + ").";
     }
 
     /** cast_control: play, pause, stop, mute, unmute, seek (seconds) or volume (0-100). */
@@ -711,6 +727,28 @@ final class CastController {
             }
         } catch (Exception ignored) {}
         return null;
+    }
+
+    /* the date keys of the Cast metadata take a time in millis (1 January of the year, UTC) */
+    private static void putYear(MediaMetadata metadata, String key, String year) {
+        try {
+            String y = year == null ? "" : year.trim();
+            if (y.length() < 4) return;
+            int value = Integer.parseInt(y.substring(0, 4));
+            java.util.Calendar c = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC"));
+            c.clear();
+            c.set(value, java.util.Calendar.JANUARY, 1);
+            metadata.putTimeMillis(key, c.getTimeInMillis());
+        } catch (Exception ignored) {}
+    }
+
+    /* the numeric keys of the Cast metadata only take an int (putString throws on them) */
+    private static void putNumber(MediaMetadata metadata, String key, String value) {
+        try {
+            if (value != null && !value.trim().isEmpty()) {
+                metadata.putInt(key, Integer.parseInt(value.trim()));
+            }
+        } catch (Exception ignored) {}
     }
 
     /* the folder as the user knows it: relative to Download/MongoIA when it lives there */

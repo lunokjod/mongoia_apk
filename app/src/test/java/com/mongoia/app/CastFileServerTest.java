@@ -25,6 +25,17 @@ public class CastFileServerTest {
     }
 
     @Test
+    public void tagNumbersAndYearsAreCleanedForTheCast() {
+        assertEquals("3", MediaTags.number("3/12"));
+        assertEquals("7", MediaTags.number("7"));
+        assertEquals("", MediaTags.number(""));
+        assertEquals("2026", MediaTags.year("2026-03-01"));
+        assertEquals("1998", MediaTags.year("1998"));
+        assertEquals("", MediaTags.year(""));
+        assertEquals("s.d.", MediaTags.year("s.d."));
+    }
+
+    @Test
     public void m4aFilesAreServedAsAudioMp4() {
         /* MimeTypeMap says audio/mpeg for .m4a on Android, which is wrong */
         assertEquals("audio/mp4", CastFileServer.typeOf("PreludeinZ.m4a"));

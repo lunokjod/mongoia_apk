@@ -369,6 +369,16 @@ A stack of **horizontal spectrum lines** with GL post-processing. Everything liv
   the chat is hidden (`MainActivity.pumpWaveform` shows it when `CastController.castFileNow()` is not null and
   hides it as soon as the cast stops; `CastController.progress()` polls the position every 500 ms from the
   session or, with none, from the Cast v2 probe).
+- **The tags of the file travel to the television as the metadata of what is playing.** `MediaTags` reads
+  them with `MediaMetadataRetriever` (ID3 of an MP3, the iTunes atoms of an MP4/M4A, Vorbis comments of an
+  OGG…): title, artist (or author), album, album artist, composer, genre, year, track and disc, cached per
+  file. `cast_play` fills the `MediaMetadata` of the `Default Media Receiver`: the title the user gave wins,
+  then the tag, then the file name; artist, album, album artist, composer, track, disc and the release date go
+  too (`KEY_TRACK_NUMBER`/`KEY_DISC_NUMBER` take an `int` and `KEY_RELEASE_DATE` a time in millis — the SDK
+  throws `IllegalArgumentException` otherwise, its message says the opposite), and the answer adds "by
+  <artist>". `cast_status`/`cast_list` show it as `'Title' by Artist`. Checked on the Mi A3 with a tagged m4a:
+  the receiver answered `"metadata":{"metadataType":3,"title":"Prelude in Z","artist":"Els Meus",
+  "albumName":"Àlbum de prova","albumArtist":"Artista d'àlbum","trackNumber":3}`.
 - **The Cast SDK only answers on the main thread**: `CastContext.getSharedInstance`, `getMergedSelector`,
   `MediaRouter.*`, `SessionManager.*`, `CastSession.isConnected()`, `CastSession.*` and `RemoteMediaClient.*`
   all throw `IllegalStateException: Must be called from the main thread` anywhere else, while the tools run

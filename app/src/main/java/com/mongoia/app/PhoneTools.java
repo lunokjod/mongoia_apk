@@ -280,7 +280,8 @@ public final class PhoneTools {
                         + "on the Wi-Fi address and a random port, with an unguessable path), so "
                         + "the Chromecast can fetch it; the server stops with cast_control stop "
                         + "or cast_disconnect. The title is what the television shows, as the user "
-                        + "wants it.",
+                        + "wants it; when none is given the title, artist, album, track and year are "
+                        + "read from the tags of the file (ID3, MP4 atoms...).",
                 "cast chromecast reproduir play posar engegar video vídeo pelicula pel·lícula musica música "
                         + "youtube stream tv televisio televisió emetre",
                 """

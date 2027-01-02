@@ -51,6 +51,7 @@ final class CastProbe {
         String app = "";
         String statusText = "";
         String title = "";
+        String artist = "";
         String state = "";
         long positionMs;
         long durationMs;
@@ -65,6 +66,7 @@ final class CastProbe {
             sb.append(": ");
             String name = !title.isEmpty() ? "'" + title + "'" : app;
             sb.append(name);
+            if (!artist.isEmpty()) sb.append(" by ").append(artist);
             if (!state.isEmpty()) sb.append(" · ").append(state.toLowerCase(java.util.Locale.ROOT));
             if (durationMs > 0) {
                 sb.append(" (").append(CastController.duration(positionMs)).append(" / ")
@@ -352,6 +354,7 @@ final class CastProbe {
                 if (metadata != null) {
                     String title = metadata.optString("title", "");
                     if (!title.isEmpty()) info.title = title;
+                    info.artist = metadata.optString("artist", "");
                 }
             }
             if (info.title.isEmpty()) info.title = info.statusText;
