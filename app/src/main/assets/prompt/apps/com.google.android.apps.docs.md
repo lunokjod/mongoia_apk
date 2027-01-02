@@ -73,8 +73,9 @@ was checked on this app's screens.
   button is `Edit file` (annotation). A PDF shows `<page> of <N>` and its pages as nodes.
 - **Google Docs, Sheets, Slides and Forms leave the app**: they open in their own apps
   (`com.google.android.apps.docs.editors.docs`, `…editors.sheets`, `…editors.slides`), so the
-  labels change completely and this guide does not apply there. When the work is done, come back
-  to the MongoIA chat (`app_foreground`) to explain it.
+  labels change completely and this guide does not apply there — the Docs editor has its own
+  skill (`com.google.android.apps.docs.editors.docs`), use `open_app` to reach it. When the work
+  is done, come back to the MongoIA chat (`app_foreground`) to explain it.
 - `Open with` (in the actions sheet) also hands the file to another app; `Download` saves a copy
   to the phone. Both leave Drive.
 

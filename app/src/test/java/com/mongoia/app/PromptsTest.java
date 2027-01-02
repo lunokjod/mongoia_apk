@@ -228,6 +228,89 @@ public class PromptsTest {
     }
 
     @Test
+    public void theMapsLayerShipsWithItsOwnInstructions() throws Exception {
+        String file = read("apps/com.google.android.apps.maps.md");
+        Map<String, String> vars = new HashMap<>();
+        vars.put("app_name", "Maps");
+        vars.put("package", "com.google.android.apps.maps");
+        String filled = Prompts.fill(file, vars);
+        assertTrue(filled.contains("# Maps (com.google.android.apps.maps)"));
+        assertFalse(filled.contains("{{"));
+        /* the flows that matter: searching (the box needs a second tap), reading a place and
+           the directions screen */
+        assertTrue(filled.contains("Search here"));
+        assertTrue(filled.contains("business_place_card"));
+        assertTrue(filled.contains("Directions to"));
+        /* the traps of that app: the map and the result cards are not in the tree, the mode
+           tabs have no click action, and there is no long press for a dropped pin */
+        assertTrue(filled.contains("analyze_image"));
+        assertTrue(filled.contains("tap_xy"));
+        assertTrue(filled.contains("No long press"));
+        assertTrue("unknown placeholders in the app layer: " + placeholders(file),
+                vars.keySet().containsAll(placeholders(file)));
+    }
+
+    @Test
+    public void theTermuxLayerShipsWithItsOwnInstructions() throws Exception {
+        String file = read("apps/com.termux.md");
+        Map<String, String> vars = new HashMap<>();
+        vars.put("app_name", "Termux");
+        vars.put("package", "com.termux");
+        String filled = Prompts.fill(file, vars);
+        assertTrue(filled.contains("# Termux (com.termux)"));
+        assertFalse(filled.contains("{{"));
+        /* the facts that make it usable: the terminal text is not in the tree, the way to read
+           it (a redirected file read with read_file) and the extra keys row */
+        assertTrue(filled.contains("terminal_view"));
+        assertTrue(filled.contains("~/storage/shared/Download/MongoIA/"));
+        assertTrue(filled.contains("read_file"));
+        assertTrue(filled.contains("CTRL"));
+        assertTrue(filled.contains("new_session_button"));
+        assertTrue("unknown placeholders in the app layer: " + placeholders(file),
+                vars.keySet().containsAll(placeholders(file)));
+    }
+
+    @Test
+    public void theDocsEditorLayerShipsWithItsOwnInstructions() throws Exception {
+        String file = read("apps/com.google.android.apps.docs.editors.docs.md");
+        Map<String, String> vars = new HashMap<>();
+        vars.put("app_name", "Docs");
+        vars.put("package", "com.google.android.apps.docs.editors.docs");
+        String filled = Prompts.fill(file, vars);
+        assertTrue(filled.contains("# Docs (com.google.android.apps.docs.editors.docs)"));
+        assertFalse(filled.contains("{{"));
+        /* the facts that make it usable: the body is readable (viewport_view), the app you come
+           from is this one (open_app first), the keyboard typing and the two palettes */
+        assertTrue(filled.contains("viewport_view"));
+        assertTrue(filled.contains("open_app"));
+        assertTrue(filled.contains("Typed with the keyboard"));
+        assertTrue(filled.contains("Heading style"));
+        assertTrue(filled.contains("Share & export"));
+        assertTrue("unknown placeholders in the app layer: " + placeholders(file),
+                vars.keySet().containsAll(placeholders(file)));
+    }
+
+    @Test
+    public void theDuckDuckGoLayerShipsWithItsOwnInstructions() throws Exception {
+        String file = read("apps/com.duckduckgo.mobile.android.md");
+        Map<String, String> vars = new HashMap<>();
+        vars.put("app_name", "DuckDuckGo");
+        vars.put("package", "com.duckduckgo.mobile.android");
+        String filled = Prompts.fill(file, vars);
+        assertTrue(filled.contains("# DuckDuckGo (com.duckduckgo.mobile.android)"));
+        assertFalse(filled.contains("{{"));
+        /* searching and reading the results, the omnibar, and the traps: the fire button and
+           the tab switcher wipe the user's session */
+        assertTrue(filled.contains("inspect_screen"));
+        assertTrue(filled.contains("Search domain"));
+        assertTrue(filled.contains("omnibarTextInput"));
+        assertTrue(filled.contains("Delete All"));
+        assertTrue(filled.contains("Select Tabs"));
+        assertTrue("unknown placeholders in the app layer: " + placeholders(file),
+                vars.keySet().containsAll(placeholders(file)));
+    }
+
+    @Test
     public void everyAppLayerFileIsAnonymised() throws Exception {
         /* a skill is written from what the phone shows, but the data seen there (names, numbers,
            addresses, accounts) must never be copied into the file: only the shape of it */

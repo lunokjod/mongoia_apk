@@ -1907,8 +1907,10 @@ public final class PhoneTools {
 
             /* only a newline was given: just press Enter, without touching the field */
             if (text.isEmpty() && submit && !append) {
-                return sendEnter(svc, root, "enter") ? "Done: enter"
-                        : "Could not send 'enter' (" + NO_ENTER_HINT + ").";
+                if (sendEnter(svc, root, "enter")) return "Done: enter";
+                /* terminals have no Enter node: the keyboard's own Enter key does it */
+                if (tapImeKey(svc, "enter") != KEY_NONE) return "Done: enter";
+                return "Could not send 'enter' (" + NO_ENTER_HINT + ").";
             }
 
             AccessibilityNodeInfo target = null;
@@ -1924,6 +1926,14 @@ public final class PhoneTools {
             if (target == null || !target.isEditable()) target = findEditableNode(root);
             if (target == null) target = findSetTextNode(root);
             if (target == null) {
+                /* terminals (Termux) and other custom views expose no field at all: the text
+                   goes in through the soft keyboard, which only needs the keyboard to be up
+                   (tap the terminal first when it is closed) */
+                if (!imeWindows(svc).isEmpty()
+                        && typeViaKeyboard(svc, submit ? text + "\n" : text)) {
+                    String done = "Typed with the keyboard: " + text;
+                    return submit ? done + " and Enter sent" : done;
+                }
                 return "No text field found on the current screen (or nothing that accepts text). "
                         + "Open the app you want to write in (or pass 'field' with the field name) "
                         + "and try again. " + imeState(svc) + ".";
