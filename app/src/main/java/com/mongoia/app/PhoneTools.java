@@ -2570,6 +2570,68 @@ public final class PhoneTools {
         }
     }
 
+    /* one active notification, as plain data so the cleanup can be tested on the JVM */
+    static final class Notif {
+        final String group;
+        final boolean summary;
+        final String app;
+        final String title;
+        final String text;
+        final int times;
+
+        Notif(String group, boolean summary, String app, String title, String text) {
+            this(group, summary, app, title, text, 1);
+        }
+
+        Notif(String group, boolean summary, String app, String title, String text, int times) {
+            this.group = group == null ? "" : group;
+            this.summary = summary;
+            this.app = app == null ? "" : app;
+            this.title = title == null ? "" : title;
+            this.text = text == null ? "" : text;
+            this.times = times;
+        }
+
+        Notif times(int count) {
+            return new Notif(group, summary, app, title, text, count);
+        }
+
+        String line() {
+            StringBuilder sb = new StringBuilder("- [").append(app).append("]");
+            if (!title.isEmpty()) sb.append(' ').append(title);
+            if (!text.isEmpty()) sb.append(": ").append(text);
+            if (times > 1) sb.append(" (x").append(times).append(')');
+            return sb.toString();
+        }
+    }
+
+    /* The list the shade shows: a group summary repeats what its children already say, so it
+       is dropped when the group has children (Android gives both), the notifications with no
+       text at all are not worth a line, and identical lines are joined into one with (xN). */
+    static List<Notif> tidyNotifications(List<Notif> all) {
+        List<String> groupsWithChildren = new ArrayList<>();
+        for (Notif n : all) {
+            if (!n.summary && !n.group.isEmpty() && !groupsWithChildren.contains(n.group)) {
+                groupsWithChildren.add(n.group);
+            }
+        }
+        List<Notif> out = new ArrayList<>();
+        List<String> seen = new ArrayList<>();
+        for (Notif n : all) {
+            if (n.summary && groupsWithChildren.contains(n.group)) continue;
+            if (n.title.isEmpty() && n.text.isEmpty()) continue;
+            String line = n.line();
+            int at = seen.indexOf(line);
+            if (at >= 0) {
+                out.set(at, new Notif(n.group, false, n.app, n.title, n.text).times(out.get(at).times + 1));
+                continue;
+            }
+            seen.add(line);
+            out.add(n);
+        }
+        return out;
+    }
+
     private static String readNotifications(Context ctx, JSONObject args) {
         if (!DeviceAccess.isNotificationAccessEnabled(ctx)) return notificationsDisabledMessage();
         StatusBarNotification[] nodes = activeNotifications(ctx, null);
@@ -2577,16 +2639,9 @@ public final class PhoneTools {
         if (nodes.length == 0) return "No active notifications.";
         try {
             PackageManager pm = ctx.getPackageManager();
-            List<StatusBarNotification> visible = new ArrayList<>();
+            List<Notif> all = new ArrayList<>();
             for (StatusBarNotification sbn : nodes) {
                 if (ProtectedApps.isProtected(ctx, sbn.getPackageName())) continue;
-                visible.add(sbn);
-            }
-            if (visible.isEmpty()) return "No active notifications.";
-            StringBuilder sb = new StringBuilder("Active notifications (").append(visible.size()).append("):\n");
-            int limit = Math.min(visible.size(), 25);
-            for (int i = 0; i < limit; i++) {
-                StatusBarNotification sbn = visible.get(i);
                 String app = sbn.getPackageName();
                 try {
                     CharSequence label = pm.getApplicationLabel(pm.getApplicationInfo(app, 0));
@@ -2599,11 +2654,15 @@ public final class PhoneTools {
                     CharSequence[] lines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES);
                     if (lines != null && lines.length > 0) text = charOrNull(lines[0]);
                 }
-                sb.append("- [").append(app).append("]");
-                if (title != null) sb.append(" ").append(title);
-                if (text != null) sb.append(": ").append(text);
-                sb.append("\n");
+                boolean summary =
+                        (sbn.getNotification().flags & Notification.FLAG_GROUP_SUMMARY) != 0;
+                all.add(new Notif(sbn.getNotification().getGroup(), summary, app, title, text));
             }
+            List<Notif> visible = tidyNotifications(all);
+            if (visible.isEmpty()) return "No active notifications.";
+            StringBuilder sb = new StringBuilder("Active notifications (").append(visible.size()).append("):\n");
+            int limit = Math.min(visible.size(), 25);
+            for (int i = 0; i < limit; i++) sb.append(visible.get(i).line()).append('\n');
             if (visible.size() > limit) sb.append("... and ").append(visible.size() - limit).append(" more\n");
             return sb.toString();
         } catch (Exception e) {
