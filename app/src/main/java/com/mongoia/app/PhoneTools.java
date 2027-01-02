@@ -487,13 +487,30 @@ public final class PhoneTools {
                         + "relative path is looked up in Download/MongoIA ('notes/todo.txt'), an absolute "
                         + "path (/sdcard/... included) as given. Returns the whole text, or a slice when "
                         + "offset / max_chars are given (a note at the end tells the next offset when it "
-                        + "is cut). Text files only, max 8 MiB.",
+                        + "is cut). Text files only, max 8 MiB; for a PDF, DOCX, ODT or EPUB use "
+                        + "read_document.",
                 "llegir llegir arxiu arxius fitxer fitxers contingut text notes llegir fitxer mostrar "
                         + "contingut read file content cat view show text txt notes",
                 """
                 {"type":"object","properties":{"path":{"type":"string","description":"File path: relative to Download/MongoIA (e.g. 'notes/todo.txt') or absolute (e.g. '/sdcard/Download/foo.txt')."},"offset":{"type":"integer","description":"Character offset to start reading from (default 0)."},"max_chars":{"type":"integer","description":"Maximum number of characters to return (default 20000, max 200000)."}},"required":["path"]}
                 """,
                 PhoneTools::readFile));
+
+        add(new Tool("read_document",
+                "Read the text of a document on the phone: PDF, DOCX (Word), ODT (LibreOffice/Writer) "
+                        + "and EPUB. Tables come out with a tab between the cells. Same paths as "
+                        + "read_file: a relative path is looked up in Download/MongoIA ('contracte.pdf'), "
+                        + "an absolute path (/sdcard/... included) as given. Returns the whole text, or a "
+                        + "slice when offset / max_chars are given (a note at the end tells the next "
+                        + "offset when it is cut). Max 32 MiB. A scanned PDF without a text layer has no "
+                        + "text to return.",
+                "llegir document documents pdf docx word odt odt writer llibre llibres epub ebook "
+                        + "contracte informe factura text extreure llegir document read document pdf "
+                        + "docx odt epub file text extract",
+                """
+                {"type":"object","properties":{"path":{"type":"string","description":"File path: relative to Download/MongoIA (e.g. 'contracte.pdf') or absolute (e.g. '/sdcard/Download/contract.pdf')."},"offset":{"type":"integer","description":"Character offset to start reading from (default 0)."},"max_chars":{"type":"integer","description":"Maximum number of characters to return (default 20000, max 200000)."},"password":{"type":"string","description":"Password of a protected PDF, only when the user gave it."}},"required":["path"]}
+                """,
+                PhoneTools::readDocument));
 
         add(new Tool("append_file",
                 "Append text to the end of a file on the phone (the file is created if it does not "
@@ -3026,25 +3043,77 @@ public final class PhoneTools {
         }
         if (looksBinary(data)) {
             return "Error: " + target.getName() + " looks like a binary file (" + data.length
-                    + " bytes); read_file only returns text.";
+                    + " bytes); read_file only returns text (for a PDF, DOCX, ODT or EPUB use "
+                    + "read_document).";
         }
         String text = new String(data, java.nio.charset.StandardCharsets.UTF_8);
         if (text.isEmpty()) return "The file " + target.getAbsolutePath() + " is empty (0 bytes).";
+        return sliceText(text, offset, maxChars, "read_file");
+    }
+
+    private static final int MAX_DOC_BYTES = 32 * 1024 * 1024;
+
+    private static String readDocument(Context ctx, JSONObject args) {
+        String path = args.optString("path", "").trim();
+        if (path.isEmpty()) return "Error: the path is required.";
+        int offset = Math.max(0, args.optInt("offset", 0));
+        int maxChars = Math.max(1, Math.min(MAX_READ_CHARS, args.optInt("max_chars", DEFAULT_READ_CHARS)));
+        String password = args.optString("password", "");
+        File target;
+        try {
+            target = resolveFile(ctx, path);
+        } catch (IllegalArgumentException e) {
+            return "Error: invalid path: " + path;
+        }
+        if (target.isDirectory()) return "Error: the path is a directory: " + target;
+        if (!DocText.accepts(target.getName())) {
+            return "Error: read_document reads PDF, DOCX, ODT and EPUB files; " + target.getName()
+                    + " is none of those (use read_file for a text file).";
+        }
+        if (target.isFile() && target.length() > MAX_DOC_BYTES) {
+            return "Error: " + target.getName() + " is too large to read (" + target.length()
+                    + " bytes; max " + (MAX_DOC_BYTES / (1024 * 1024)) + " MiB).";
+        }
+        byte[] data = readFileBytes(ctx, target, MAX_DOC_BYTES);
+        if (data == null) {
+            return "Error: the file " + target.getAbsolutePath()
+                    + " does not exist or cannot be read (Android 10+ hides the files of other"
+                    + " apps: if it is the user's document, ask them to share it to MongoIA).";
+        }
+        String text;
+        try {
+            text = DocText.text(ctx, data, target.getName(), password.isEmpty() ? null : password);
+        } catch (DocText.DocError e) {
+            return "Error: " + e.getMessage();
+        }
+        if (text.isEmpty()) {
+            return "The document " + target.getName() + " has no text: it is empty, or it is a "
+                    + "scanned PDF without a text layer.";
+        }
+        return sliceText(text, offset, maxChars, "read_document");
+    }
+
+    /* the offset / max_chars slice that read_file and read_document share */
+    private static String sliceText(String text, int offset, int maxChars, String tool) {
         if (offset >= text.length()) {
-            return "Error: offset " + offset + " is past the end of the file ("
+            return "Error: offset " + offset + " is past the end of the text ("
                     + text.length() + " characters).";
         }
         int end = Math.min(text.length(), offset + maxChars);
         String part = text.substring(offset, end);
         if (end >= text.length()) return part;
         return part + "\n… (characters " + offset + "–" + end + " of " + text.length()
-                + "; call read_file again with offset=" + end + " to continue)";
+                + "; call " + tool + " again with offset=" + end + " to continue)";
     }
 
-    /* bytes of a text file: direct read when the path is readable, otherwise (Android 10+,
-       files written through MediaStore) the copy in MediaStore. A file over MAX_READ_BYTES is
+    /* bytes of a file: direct read when the path is readable, otherwise (Android 10+,
+       files written through MediaStore) the copy in MediaStore. A file over the limit is
        refused instead of loaded into memory */
     private static byte[] readFileBytes(Context ctx, File target) {
+        return readFileBytes(ctx, target, MAX_READ_BYTES);
+    }
+
+    private static byte[] readFileBytes(Context ctx, File target, int limit) {
         if (target.isFile()) {
             try (java.io.FileInputStream fis = new java.io.FileInputStream(target)) {
                 java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
@@ -3052,7 +3121,7 @@ public final class PhoneTools {
                 int n;
                 while ((n = fis.read(buf)) > 0) {
                     bos.write(buf, 0, n);
-                    if (bos.size() > MAX_READ_BYTES) return null;
+                    if (bos.size() > limit) return null;
                 }
                 return bos.toByteArray();
             } catch (Exception ignored) {
@@ -3061,7 +3130,7 @@ public final class PhoneTools {
         }
         if (ctx == null || android.os.Build.VERSION.SDK_INT < 29) return null;
         byte[] data = readSharedDocument(ctx, target);
-        return data != null && data.length <= MAX_READ_BYTES ? data : null;
+        return data != null && data.length <= limit ? data : null;
     }
 
     /* error message of a file that is over MAX_READ_BYTES */

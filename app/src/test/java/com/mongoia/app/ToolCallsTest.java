@@ -26,7 +26,8 @@ public class ToolCallsTest {
             "set_timer", "set_alarm", "set_brightness", "get_accessibility_status",
             "accessibility_action", "inspect_screen", "tap_text", "tap_xy", "type_text", "press_key",
             "read_notifications", "clear_notifications", "web_search", "web_fetch", "show_image",
-            "analyze_image", "write_file", "read_file", "append_file", "trunc_file", "remove_file",
+            "analyze_image", "write_file", "read_file", "read_document", "append_file", "trunc_file",
+            "remove_file",
             "list_files", "show_file", "show_formula", "search_sessions",
             "set_todo_list", "update_todo_list", "ask_user", "app_foreground", "list_skills",
             "load_skill"));
@@ -224,6 +225,17 @@ public class ToolCallsTest {
         assertEquals("Error: the path is required.", call("read_file", "{}"));
         assertEquals("Error: invalid path: ../x.txt", call("read_file", "{\"path\":\"../x.txt\"}"));
         assertTrue(call("read_file", "{\"path\":\"no-existeix.txt\"}")
+                .contains("does not exist or cannot be read"));
+    }
+
+    @Test
+    public void readDocumentNeedsAPathAndOnlyTakesDocuments() {
+        assertEquals("Error: the path is required.", call("read_document", "{}"));
+        assertEquals("Error: invalid path: ../x.txt",
+                call("read_document", "{\"path\":\"../x.txt\"}"));
+        assertTrue(call("read_document", "{\"path\":\"notes.txt\"}")
+                .contains("read_document reads PDF, DOCX, ODT and EPUB"));
+        assertTrue(call("read_document", "{\"path\":\"no-existeix.pdf\"}")
                 .contains("does not exist or cannot be read"));
     }
 

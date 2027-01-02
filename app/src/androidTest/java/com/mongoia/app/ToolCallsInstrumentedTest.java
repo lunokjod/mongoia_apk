@@ -385,6 +385,72 @@ public class ToolCallsInstrumentedTest {
         }
     }
 
+    /* the ZIP formats are covered by DocTextTest on the JVM; this one adds the PDF, which needs
+       the library's assets, and the whole path through the tool */
+    @Test
+    public void readDocumentReadsAPdfAndAPasswordProtectedOne() throws Exception {
+        com.tom_roush.pdfbox.android.PDFBoxResourceLoader.init(ctx.getApplicationContext());
+        File pdf = appFile("doc_test.pdf");
+        File locked = appFile("doc_test_locked.pdf");
+        try {
+            writePdf(pdf, null);
+            String text = call("read_document", json(pdf.getAbsolutePath()));
+            assertTrue(text, text.contains("Hola PDF"));
+
+            String slice = call("read_document", new JSONObject().put("path", pdf.getAbsolutePath())
+                    .put("offset", 0).put("max_chars", 4).toString());
+            assertTrue(slice, slice.startsWith("Hola")
+                    && slice.contains("call read_document again with offset=4"));
+
+            writePdf(locked, "secret");
+            String asked = call("read_document", json(locked.getAbsolutePath()));
+            assertTrue(asked, asked.contains("password protected"));
+            assertTrue(call("read_document", new JSONObject().put("path", locked.getAbsolutePath())
+                    .put("password", "dolent").toString()).contains("password of the PDF is not right"));
+            assertTrue(call("read_document", new JSONObject().put("path", locked.getAbsolutePath())
+                    .put("password", "secret").toString()).contains("Hola PDF"));
+
+            File txt = appFile("doc_test.txt");
+            try (FileOutputStream fos = new FileOutputStream(txt)) {
+                fos.write("text".getBytes("UTF-8"));
+            }
+            assertTrue(call("read_document", json(txt.getAbsolutePath()))
+                    .contains("read_document reads PDF, DOCX, ODT and EPUB"));
+            txt.delete();
+        } finally {
+            pdf.delete();
+            locked.delete();
+            pdf.getParentFile().delete();
+        }
+    }
+
+    /* a one-page PDF with the text "Hola PDF", protected with the given user password */
+    private static void writePdf(File file, String password) throws Exception {
+        try (com.tom_roush.pdfbox.pdmodel.PDDocument doc =
+                     new com.tom_roush.pdfbox.pdmodel.PDDocument()) {
+            com.tom_roush.pdfbox.pdmodel.PDPage page = new com.tom_roush.pdfbox.pdmodel.PDPage();
+            doc.addPage(page);
+            try (com.tom_roush.pdfbox.pdmodel.PDPageContentStream cs =
+                         new com.tom_roush.pdfbox.pdmodel.PDPageContentStream(doc, page)) {
+                cs.beginText();
+                cs.setFont(com.tom_roush.pdfbox.pdmodel.font.PDType1Font.HELVETICA, 12);
+                cs.newLineAtOffset(50, 700);
+                cs.showText("Hola PDF");
+                cs.endText();
+            }
+            if (password != null) {
+                com.tom_roush.pdfbox.pdmodel.encryption.AccessPermission perm =
+                        new com.tom_roush.pdfbox.pdmodel.encryption.AccessPermission();
+                com.tom_roush.pdfbox.pdmodel.encryption.StandardProtectionPolicy spp =
+                        new com.tom_roush.pdfbox.pdmodel.encryption.StandardProtectionPolicy(
+                                "owner", password, perm);
+                spp.setEncryptionKeyLength(128);
+                doc.protect(spp);
+            }
+            doc.save(file);
+        }
+    }
+
     @Test
     public void appendFileCreatesAndTruncFileEmpties() throws Exception {
         File f = appFile("append_test.txt");
