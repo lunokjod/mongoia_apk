@@ -667,6 +667,34 @@ final class CastController {
         }
     }
 
+    /** The file of the phone whose folder is being served for the cast, or null. */
+    static java.io.File castFileNow() {
+        return CastFileServer.servedFile();
+    }
+
+    /** {position, duration} of what is playing on the device, in ms; null when unknown. */
+    static long[] progress(Context ctx) {
+        try {
+            long[] mine = onMain(() -> {
+                RemoteMediaClient client = clientOnMain(ctx);
+                if (client == null) return null;
+                int state = client.getPlayerState();
+                if (state == MediaStatus.PLAYER_STATE_IDLE) return null;
+                return new long[]{client.getApproximateStreamPosition(), client.getStreamDuration()};
+            });
+            if (mine != null && mine[1] > 0) return mine;
+            for (String key : keysWithPrefix(ctx, KEY_IP)) {
+                CastProbe.Info info = CastProbe.read(
+                        String.valueOf(ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                                .getString(key, "")));
+                if (info != null && !info.idle && info.durationMs > 0) {
+                    return new long[]{info.positionMs, info.durationMs};
+                }
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+
     /* the tools speak percentages (0-100) and the Cast SDK wants 0..1 */
     static double volumeFraction(double percent) {
         if (Double.isNaN(percent)) return 0d;

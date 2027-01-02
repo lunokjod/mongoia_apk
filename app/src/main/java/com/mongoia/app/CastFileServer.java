@@ -32,6 +32,7 @@ final class CastFileServer {
     private static ServerSocket server;
     private static Thread thread;
     private static File root;
+    private static File served;
     private static String token;
     private static String base;
     private static String url;
@@ -51,6 +52,7 @@ final class CastFileServer {
         if (host == null) return null;
         try {
             root = dir;
+            served = f;
             token = Long.toHexString(new java.security.SecureRandom().nextLong())
                     + Long.toHexString(System.nanoTime());
             server = new ServerSocket();
@@ -68,6 +70,11 @@ final class CastFileServer {
             stop();
             return null;
         }
+    }
+
+    /** The file being cast (whose folder is served), or null when the server is off. */
+    static synchronized File servedFile() {
+        return server == null ? null : served;
     }
 
     /** The URL of the file being cast, or null when the server is off. */
@@ -90,6 +97,7 @@ final class CastFileServer {
         server = null;
         thread = null;
         root = null;
+        served = null;
         token = null;
         base = null;
         url = null;

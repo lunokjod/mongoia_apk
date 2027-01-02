@@ -358,6 +358,14 @@ A stack of **horizontal spectrum lines** with GL post-processing. Everything liv
   token). `http://` is accepted for private addresses only (10/8, 172.16/12, 192.168/16, localhost).
   Verified on the Mi A3 with the user's own `PreludeinZ.m4a`: played from the phone (`audio/mp4`, 1:47, seek
   to 0:45) and, from the PC, `200`/`206`/`HEAD`/index, `404` for a wrong token and for `../..`.
+- **The waveform of the file being cast is drawn in the chat.** While `CastFileServer` is serving a file,
+  `Waveform.peaks(file)` decodes it with `MediaExtractor` + `MediaCodec` into 16-bit PCM (off the UI thread,
+  the result cached for the file) and reduces it to `Waveform.BARS` (220) peaks, normalised with a square root
+  so the quiet parts keep a readable shape. `WaveformView` draws one bar per peak — played in `#7FB3FF`, the
+  rest dimmed — with a playhead; it sits in the bottom bar **above the text box**, or on the bottom edge while
+  the chat is hidden (`MainActivity.pumpWaveform` shows it when `CastController.castFileNow()` is not null and
+  hides it as soon as the cast stops; `CastController.progress()` polls the position every 500 ms from the
+  session or, with none, from the Cast v2 probe).
 - **The Cast SDK only answers on the main thread**: `CastContext.getSharedInstance`, `getMergedSelector`,
   `MediaRouter.*`, `SessionManager.*`, `CastSession.isConnected()`, `CastSession.*` and `RemoteMediaClient.*`
   all throw `IllegalStateException: Must be called from the main thread` anywhere else, while the tools run

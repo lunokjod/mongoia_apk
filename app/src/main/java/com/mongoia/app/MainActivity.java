@@ -52,6 +52,10 @@ public class MainActivity extends Activity {
     private java.util.concurrent.CompletableFuture<String[]> questionAnswer;
     private View chatPanel;        /* log + answer */
     private View inputBar;         /* the "Pregunta a MongoIA..." row */
+    private WaveformView waveform; /* the wave of the file being cast, above the input row */
+    private boolean waveformPumping;
+    private String waveformPath;
+    private Thread waveformThread;
     private View attachAnchor;     /* the input box the clip popup opens above */
     private android.widget.PopupWindow attachPopup;
     private LinearLayout todoPanel; /* pending task list (set_todo_list), above the input bar */
@@ -293,6 +297,13 @@ public class MainActivity extends Activity {
         bottomBar.addView(todoPanel, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        /* the waveform of the cast file: it sits just above the text box (or at the bottom
+           edge while the text box is hidden) and only shows while MongoIA is casting */
+        waveform = new WaveformView(this);
+        waveform.setPadding(0, 0, 0, dp(4));
+        bottomBar.addView(waveform, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(56)));
+
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -366,6 +377,8 @@ public class MainActivity extends Activity {
            input row are not drawn over the chat but push its bottom edge up */
         LinearLayout column = new LinearLayout(this);
         column.setOrientation(LinearLayout.VERTICAL);
+        /* with the chat hidden the bottom bar (the waveform) rests on the bottom edge */
+        column.setGravity(Gravity.BOTTOM);
         column.addView(textBox, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         column.addView(bottomBar, new LinearLayout.LayoutParams(
@@ -2047,6 +2060,57 @@ public class MainActivity extends Activity {
         refreshLogIfLive();
     }
 
+    /* while a file of the phone is being cast its waveform is drawn above the input row; the
+       peaks are decoded off the UI thread and the playhead follows the Chromecast's position */
+    private void pumpWaveform() {
+        if (!waveformPumping) return;
+        final android.content.Context app = getApplicationContext();
+        final java.io.File file = CastController.castFileNow();
+        if (file == null) {
+            waveformPath = null;
+            if (waveform.getVisibility() != View.GONE) {
+                waveform.setVisibility(View.GONE);
+                waveform.setPeaks(null);
+            }
+        } else if (!file.getAbsolutePath().equals(waveformPath)) {
+            waveformPath = file.getAbsolutePath();
+            new Thread(() -> {
+                final float[] peaks = Waveform.peaks(file);
+                runOnUiThread(() -> {
+                    if (!waveformPumping || !file.getAbsolutePath().equals(waveformPath)) return;
+                    waveform.setPeaks(peaks);
+                    waveform.setProgress(0f);
+                    waveform.setVisibility(peaks == null ? View.GONE : View.VISIBLE);
+                    startWaveformPoller(app);
+                });
+            }, "mongoia-waveform").start();
+        }
+        uiHandler.postDelayed(this::pumpWaveform, 1000);
+    }
+
+    private void startWaveformPoller(android.content.Context app) {
+        if (waveformThread != null && waveformThread.isAlive()) return;
+        waveformThread = new Thread(() -> {
+            while (waveformPath != null) {
+                final long[] progress = CastController.progress(app);
+                if (progress != null && progress[1] > 0) {
+                    runOnUiThread(() -> {
+                        if (waveformPath != null) {
+                            waveform.setProgress(progress[0] / (float) progress[1]);
+                        }
+                    });
+                }
+                try {
+                    Thread.sleep(500);
+                } catch (InterruptedException e) {
+                    return;
+                }
+            }
+        }, "mongoia-waveform-progress");
+        waveformThread.setDaemon(true);
+        waveformThread.start();
+    }
+
     /* one very small white line per tool call, in words a non-technical user understands
        (ToolChat); search_tool and internal lookups are not shown */
     private void appendToolCall(String name, String arguments) {
@@ -2981,6 +3045,8 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onResume() {
+        waveformPumping = true;
+        pumpWaveform();
         super.onResume();
         surface.onResume();
     }
@@ -3231,6 +3297,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
+        waveformPumping = false;
         super.onPause();
         dismissAttachPopup();
         /* leaving the app drops the gesture: cancel instead of sending a half utterance */
