@@ -414,6 +414,26 @@ public class PromptsTest {
     }
 
     @Test
+    public void theFeedlyLayerShipsWithItsOwnInstructions() throws Exception {
+        String file = read("apps/com.devhd.feedly.md");
+        Map<String, String> vars = new HashMap<>();
+        vars.put("app_name", "Feedly");
+        vars.put("package", "com.devhd.feedly");
+        String filled = Prompts.fill(file, vars);
+        assertTrue(filled.contains("# Feedly (com.devhd.feedly)"));
+        assertFalse(filled.contains("{{"));
+        /* the facts that make it usable: Flutter keeps the previous screens in the tree, the
+           unread counter opens the drawer, the reader buttons have no label and the traps */
+        assertTrue(filled.contains("Flutter"));
+        assertTrue(filled.contains("navigation drawer"));
+        assertTrue(filled.contains("Customize Boards"));
+        assertTrue(filled.contains("Mark as read"));
+        assertTrue(filled.contains("Get Search"));
+        assertTrue("unknown placeholders in the app layer: " + placeholders(file),
+                vars.keySet().containsAll(placeholders(file)));
+    }
+
+    @Test
     public void everyAppLayerFileIsAnonymised() throws Exception {
         /* a skill is written from what the phone shows, but the data seen there (names, numbers,
            addresses, accounts) must never be copied into the file: only the shape of it */
