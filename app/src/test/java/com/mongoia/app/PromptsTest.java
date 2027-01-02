@@ -311,6 +311,27 @@ public class PromptsTest {
     }
 
     @Test
+    public void theFirefoxLayerShipsWithItsOwnInstructions() throws Exception {
+        String file = read("apps/org.mozilla.firefox.md");
+        Map<String, String> vars = new HashMap<>();
+        vars.put("app_name", "Firefox");
+        vars.put("package", "org.mozilla.firefox");
+        String filled = Prompts.fill(file, vars);
+        assertTrue(filled.contains("# Firefox (org.mozilla.firefox)"));
+        assertFalse(filled.contains("{{"));
+        /* the facts that make it usable: the compose test tags of the toolbar, the tab counter,
+           the private tabs that block screenshots and the destructive actions to avoid */
+        assertTrue(filled.contains("ADDRESSBAR_URL_BOX"));
+        assertTrue(filled.contains("ADDRESSBAR_SEARCH_BOX"));
+        assertTrue(filled.contains("TabCounterTestTags.tabCounter"));
+        assertTrue(filled.contains("FLAG_SECURE"));
+        assertTrue(filled.contains("Close all tabs"));
+        assertTrue(filled.contains("Delete browsing data"));
+        assertTrue("unknown placeholders in the app layer: " + placeholders(file),
+                vars.keySet().containsAll(placeholders(file)));
+    }
+
+    @Test
     public void everyAppLayerFileIsAnonymised() throws Exception {
         /* a skill is written from what the phone shows, but the data seen there (names, numbers,
            addresses, accounts) must never be copied into the file: only the shape of it */
