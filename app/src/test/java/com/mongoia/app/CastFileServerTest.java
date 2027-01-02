@@ -46,7 +46,7 @@ public class CastFileServerTest {
     @Test
     public void m4aFilesAreServedAsAudioMp4() {
         /* MimeTypeMap says audio/mpeg for .m4a on Android, which is wrong */
-        assertEquals("audio/mp4", CastFileServer.typeOf("PreludeinZ.m4a"));
+        assertEquals("audio/mp4", CastFileServer.typeOf("song.m4a"));
         assertEquals("audio/mp4", CastFileServer.typeOf("song.AAC"));
         assertEquals("video/mp4", CastFileServer.typeOf("clip.m4v"));
     }

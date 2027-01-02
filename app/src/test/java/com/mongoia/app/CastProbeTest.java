@@ -45,8 +45,8 @@ public class CastProbeTest {
         assertEquals(372715L, info.durationMs);
         assertEquals("Una peli", info.title);
         assertEquals("https://x.test/a.mp3", info.contentId);
-        assertEquals("Den TV: 'Una peli' · playing (0:57 / 6:12) · Default Media Receiver",
-                describe("Den TV", info));
+        assertEquals("Saló TV: 'Una peli' · playing (0:57 / 6:12) · Default Media Receiver",
+                describe("Saló TV", info));
     }
 
     @Test
@@ -55,7 +55,7 @@ public class CastProbeTest {
                 + "\"appId\":\"E8C28D3C\",\"displayName\":\"Backdrop\",\"isIdleScreen\":true}]}}";
         assertTrue(CastProbe.parseReceiver(backdrop).idle);
         assertTrue(CastProbe.parseReceiver("{\"type\":\"RECEIVER_STATUS\",\"status\":{}}").idle);
-        assertEquals("Den TV: nothing is playing.", describe("Den TV", CastProbe.parseReceiver(backdrop)));
+        assertEquals("Saló TV: nothing is playing.", describe("Saló TV", CastProbe.parseReceiver(backdrop)));
     }
 
     private static String describe(String device, CastProbe.Info info) {

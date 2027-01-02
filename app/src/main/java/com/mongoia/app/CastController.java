@@ -778,7 +778,7 @@ final class CastController {
         return dir.getAbsolutePath();
     }
 
-    /* a short folder name for the suggestion: "PreludeinZ.m4a" -> "PreludeinZ" */
+    /* a short folder name for the suggestion: "song.m4a" -> "song" */
     private static String baseName(String fileName) {
         int dot = fileName.lastIndexOf('.');
         String base = dot > 0 ? fileName.substring(0, dot) : fileName;

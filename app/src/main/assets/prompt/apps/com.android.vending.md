@@ -12,8 +12,8 @@ nothing useful to tap by id. What you have is:
 - `TextView`s with real `text` for the headings, buttons and labels (`Install`, `Open`,
   `Uninstall`, `Update all`, `See details`, `Manage apps & device`…).
 - **`View`s whose `content-desc` holds the whole card**: an app row is
-  `Muse from Meta\nProductivity\nAi playground\n4.7 ★`, a search hit is
-  `Syncthing-Fork\nInstalled\n`, an installed-app row is `TheoTown\n459 MB\nUpdated yesterday\n`,
+  `App name\nProductivity\nShort tagline\n4.7 ★`, a search hit is
+  `App name\nInstalled\n`, an installed-app row is `App name\n12 MB\nUpdated yesterday\n`,
   a stat is `Average rating 4.8 stars in 2 thousand reviews`, a review chip is
   `Positive, Data Synchronization, 21`. `tap_text` matches both text and description, and a
   partial string is enough (`Install`, `Open`, `Uninstall`, `Manage apps & device`).
@@ -22,8 +22,8 @@ nothing useful to tap by id. What you have is:
 
 ## Screen map
 - **Bottom bar** (always): `Games`, `Apps`, `Search`, `Books`, `You`.
-- **Top bar**: the Play logo, the Play Points chip (`80 Play Points`), the bell
-  (`Show notifications and offers. 6 new notifications`) and the account avatar (the letter of
+- **Top bar**: the Play logo, the Play Points chip (`<N> Play Points`), the bell
+  (`Show notifications and offers. <N> new notifications`) and the account avatar (the letter of
   the account; opens the account menu).
 - **Home (Games or Apps tab)**: chips `Top charts`, `Premium`, `Kids`, `Categories`; a `Spotlight`
   carousel with cards (`Install`, `Install on more devices`, `In-app purchases`, `Sponsored`);
@@ -37,8 +37,8 @@ nothing useful to tap by id. What you have is:
 1. `Search` in the bottom bar, tap `Search apps & games`, `type_text` the name and
    `press_key enter` (or tap the suggestion).
 2. The results screen has the query in the top bar (`Navigate up`, the query text, `Search Google
-   Play`, `Voice Search`) and one card per result: `Syncthing-Fork\nInstalled\n` with the button
-   `Open` or `Install`. Below, `Installed on all devices` lists the user's devices (`Xiaomi Mi A3`
+   Play`, `Voice Search`) and one card per result: `App name\nInstalled\n` with the button
+   `Open` or `Install`. Below, `Installed on all devices` lists the user's devices (`<device name>`
    + `Installed` + `Uninstall`), the stats (`Average rating …`, `Content rating PEGI 3`,
    `Downloaded … plus times`), the screenshots (`Screenshot 1 of 8`), the short description and
    `Sponsored · Related to your search`.
@@ -62,19 +62,19 @@ nothing useful to tap by id. What you have is:
   `Payments & subscriptions`, `Play Protect`, `Try experimental features`, `Library`, `Play Pass`,
   `Personalization in Play`, `Settings`, `Help & feedback`, `Privacy Policy`, `Terms of Service`,
   `About Google Play`. The list scrolls.
-- The `You` tab: `Hi <name>!`, the profile chip (`lunokjod`), the Play Points card
-  (`Play Points Bronze`, the points, `110 points to Silver`, `40/150`), `Build your streak`,
+- The `You` tab: `Hi <name>!`, the profile chip (`<account>`), the Play Points card
+  (`<tier>`, the points, `<N> points to <next tier>`, `<a>/<b>`), `Build your streak`,
   `Game stats` + `More games on this device` (`Play`), `Get Play Credit with points` (reward
   cards `€1 Google Play Credit for 100 points`…), `Your wishlist` and its apps.
 
 ## Manage apps & device
 From the account menu: two tabs `Overview` and `Manage`.
 - `Overview`: the Play Protect card (`Turn on Play Protect scanning`, `Turn on`, `Learn more`),
-  `Updates available` (`1 update pending`, `Update all`, `See details`), `226 GB of 243 GB used`,
+  `Updates available` (`<N> update pending`, `Update all`, `See details`), `<X> GB of <Y> GB used`,
   `Sync apps to devices` (`No devices synced`), `Ratings & reviews` (`Your contributions`).
 - `Manage`: the filter chips `This device`, `Updates available`, `Games` (and `Apps`), then
-  `Apps & games (186)`, the sort `Recently updated` (`Sorted By Recently updated`), and one row per
-  app: `TheoTown\n459 MB\nUpdated yesterday\n`, `Expand content for <app>` and a `CheckBox`
+  `Apps & games (N)`, the sort `Recently updated` (`Sorted By Recently updated`), and one row per
+  app: `App name\n12 MB\nUpdated yesterday\n`, `Expand content for <app>` and a `CheckBox`
   (`Select <app>`). With boxes checked the bar offers `Update` and `Uninstall`.
 - `Update all` and `Uninstall` change the phone: only when the user asks.
 
@@ -106,5 +106,5 @@ From the account menu: two tabs `Overview` and `Manage`.
 - *"obre X"* → search it → `Open` (or `open_app`).
 - *"desinstal·la X"* → search it → its page → `Uninstall` → confirm.
 - *"quina nota té X?"* → the card line `Average rating 4.8 stars in 2 thousand reviews`.
-- *"quants Punts de Play tinc?"* → the `You` tab (`80 Play Points`, `Play Points Bronze`).
+- *"quants Punts de Play tinc?"* → the `You` tab (`<N> Play Points`, `<tier>`).
 - *"què tinc a la llista de desitjos?"* → `You` → `Your wishlist`.
