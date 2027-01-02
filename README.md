@@ -342,15 +342,22 @@ A stack of **horizontal spectrum lines** with GL post-processing. Everything liv
   device?)` works with **or without** a MongoIA session: with one it drives our playback, without one it sends
   the command to whatever is playing there, and `cast_connect` is only needed to send new media (`cast_play`).
   The refusal of `cast_connect` says so, so the model pauses/seeks instead of taking the device over.
-- **A file of the phone can be cast too.** The Cast protocol never carries the media (the Chromecast fetches
-  the URL itself) and the Default Media Receiver plays a plain `http://` address from the same Wi-Fi — no
-  certificate is involved, the app's cleartext rule is about its own traffic. So `cast_play` accepts a local
-  path (`Download/MongoIA/song.mp3`, `/sdcard/...`, the same paths as the file tools): `CastFileServer` binds a
-  socket on the Wi-Fi address, under an unguessable one-shot path, serves that one file (with `Range` support,
-  which is what seek needs) and stops when the cast ends; the URL is `http://<lan-ip>:<port>/<token>/<name>`.
-  `http://` is accepted for private addresses only (10/8, 172.16/12, 192.168/16, localhost), anything else
-  still has to be https. Verified on the Mi A3: a local MP3 played with an arbitrary title (accented, with
-  symbols) and `seek 200` worked (3:20 / 6:12).
+- **A file of the phone can be cast: its folder is published by a tiny static web server that only lives
+  while the cast runs.** The Cast protocol never carries the media (the Chromecast fetches the URL itself) and
+  the Default Media Receiver plays a plain `http://` address from the same Wi-Fi, so no certificate is
+  involved. `CastFileServer` binds a socket on the Wi-Fi address only, on a **port the system picks at random**,
+  under an **unguessable one-shot path**, and serves the folder of the cast file: `GET /<token>/<file>` (any
+  file of that folder), `GET /<token>/` (a plain HTML index, so the address is browsable on the network),
+  `Range` requests (`206`, what seek needs) and `HEAD`. Each request runs on its own thread (the Chromecast
+  keeps several connections open and a long transfer must not block the others). Only files under that folder
+  are reachable: `..`, another token and anything outside it answer `404`. `.m4a/.aac/.m4b` are served as
+  `audio/mp4` (Android's `MimeTypeMap` says `audio/mpeg`, which is wrong). The server starts in `cast_play`
+  when the media is a local path (`Download/MongoIA/song.mp3`, `/sdcard/...`, the same paths as the file
+  tools) and **stops with `cast_control stop` (session or probe path), `cast_disconnect` or another cast**;
+  the logcat lines are `cast web server on <ip>:<port> serving <folder>` and `cast web server stopped` (no
+  token). `http://` is accepted for private addresses only (10/8, 172.16/12, 192.168/16, localhost).
+  Verified on the Mi A3 with the user's own `PreludeinZ.m4a`: played from the phone (`audio/mp4`, 1:47, seek
+  to 0:45) and, from the PC, `200`/`206`/`HEAD`/index, `404` for a wrong token and for `../..`.
 - **The Cast SDK only answers on the main thread**: `CastContext.getSharedInstance`, `getMergedSelector`,
   `MediaRouter.*`, `SessionManager.*`, `CastSession.isConnected()`, `CastSession.*` and `RemoteMediaClient.*`
   all throw `IllegalStateException: Must be called from the main thread` anywhere else, while the tools run

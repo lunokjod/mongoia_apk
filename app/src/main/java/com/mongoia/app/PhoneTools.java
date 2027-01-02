@@ -275,9 +275,12 @@ public final class PhoneTools {
 
         add(new Tool("cast_play",
                 "Play a media on the connected Chromecast: an https URL, or the path of a file of "
-                        + "the phone (Download/MongoIA/... or /sdcard/...), which is published on "
-                        + "the Wi-Fi for the Chromecast to fetch while it plays. The title is what "
-                        + "the television shows, as the user wants it.",
+                        + "the phone (Download/MongoIA/... or /sdcard/...). A file of the phone is "
+                        + "served by a small web server that only lives while it plays (its folder, "
+                        + "on the Wi-Fi address and a random port, with an unguessable path), so "
+                        + "the Chromecast can fetch it; the server stops with cast_control stop "
+                        + "or cast_disconnect. The title is what the television shows, as the user "
+                        + "wants it.",
                 "cast chromecast reproduir play posar engegar video vídeo pelicula pel·lícula musica música "
                         + "youtube stream tv televisio televisió emetre",
                 """
