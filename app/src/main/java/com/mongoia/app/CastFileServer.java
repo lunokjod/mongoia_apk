@@ -49,6 +49,8 @@ final class CastFileServer {
             server.bind(new InetSocketAddress(InetAddress.getByName(host), 0), 4);
             url = "http://" + host + ":" + server.getLocalPort() + "/" + token + "/"
                     + android.net.Uri.encode(f.getName());
+            android.util.Log.i("MongoIA", "cast file server on " + host + ":" + server.getLocalPort()
+                    + " for " + f.getName());
             thread = new Thread(CastFileServer::accept, "mongoia-cast-file");
             thread.setDaemon(true);
             thread.start();
@@ -65,7 +67,10 @@ final class CastFileServer {
 
     static synchronized void stop() {
         try {
-            if (server != null) server.close();
+            if (server != null) {
+                android.util.Log.i("MongoIA", "cast file server stopped");
+                server.close();
+            }
         } catch (Exception ignored) {}
         server = null;
         thread = null;

@@ -290,6 +290,8 @@ final class CastController {
                 });
                 if (pending == null) return "Nothing is loaded on the Chromecast.";
                 String failure = command(pending);
+                /* nothing is streaming any more: the file of the phone stops being served */
+                if (failure == null) CastFileServer.stop();
                 return failure != null ? failure : "Stopped the playback on " + device + ".";
             }
             case "mute":
@@ -412,6 +414,7 @@ final class CastController {
         if (host.isEmpty()) return null;
         CastProbe.Info info = CastProbe.command(host, action, value);
         if (info == null) return null;
+        if ("stop".equals(action)) CastFileServer.stop();
         info.device = device;
         return acting(action, value) + " on " + info.describe();
     }
