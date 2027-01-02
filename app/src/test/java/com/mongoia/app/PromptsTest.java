@@ -434,6 +434,26 @@ public class PromptsTest {
     }
 
     @Test
+    public void thePlayStoreLayerShipsWithItsOwnInstructions() throws Exception {
+        String file = read("apps/com.android.vending.md");
+        Map<String, String> vars = new HashMap<>();
+        vars.put("app_name", "Play Store");
+        vars.put("package", "com.android.vending");
+        String filled = Prompts.fill(file, vars);
+        assertTrue(filled.contains("# Play Store (com.android.vending)"));
+        assertFalse(filled.contains("{{"));
+        /* the facts that make it usable: obfuscated ids and cards in the description, the app
+           page buttons, Manage apps & device and the actions that change the phone */
+        assertTrue(filled.contains("0_resource_name_obfuscated"));
+        assertTrue(filled.contains("content-desc"));
+        assertTrue(filled.contains("Manage apps & device"));
+        assertTrue(filled.contains("Update all"));
+        assertTrue(filled.contains("Apps & games (N)"));
+        assertTrue("unknown placeholders in the app layer: " + placeholders(file),
+                vars.keySet().containsAll(placeholders(file)));
+    }
+
+    @Test
     public void everyAppLayerFileIsAnonymised() throws Exception {
         /* a skill is written from what the phone shows, but the data seen there (names, numbers,
            addresses, accounts) must never be copied into the file: only the shape of it */
