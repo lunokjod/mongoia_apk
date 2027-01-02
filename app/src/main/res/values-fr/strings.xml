@@ -7,10 +7,12 @@
 
     <string name="input_hint">Demandez à MongoIA…</string>
     <string name="send">Envoyer</string>
+    <string name="stop_answer">Arrêter la réponse</string>
     <string name="settings">Paramètres</string>
     <string name="settings_api_key">Clé API DeepSeek</string>
     <string name="settings_language">Langue (voix et interface)</string>
     <string name="settings_max_tool_rounds">Nombre maximal d\'appels à tools</string>
+    <string name="settings_assistant_name">Nom de l\'assistant</string>
     <string name="save">Enregistrer</string>
     <string name="cancel">Annuler</string>
     <string name="error_prefix">Erreur : </string>
@@ -18,6 +20,7 @@
     <string name="mic_permission_denied">Autorisation du microphone refusée.</string>
     <string name="no_heard">Je ne vous ai pas bien entendu.</string>
     <string name="image_open_failed">Aucune application ne peut ouvrir cette image.</string>
+    <string name="file_open_failed">Aucune application ne peut ouvrir ce fichier.</string>
     <string name="back">Retour</string>
     <string name="settings_protected_apps">Applications protégées</string>
     <string name="settings_protected_apps_desc">MongoIA ne lira pas leurs notifications ni leur écran, n\'en fera pas de capture et n\'y touchera pas.</string>
@@ -60,6 +63,13 @@
     <string name="tc_web_search">Rechercher sur Internet : %1$s</string>
     <string name="tc_web_fetch">Lire une page web</string>
     <string name="tc_show_image">Afficher une image</string>
+    <string name="tc_show_formula">Dessiner une formule</string>
+    <string name="tc_write_file">Écrire un fichier</string>
+    <string name="tc_show_file">Afficher un fichier</string>
+    <string name="tc_ask_user">Poser une question</string>
+    <string name="tc_ask_user_q">Demander : %1$s</string>
+    <string name="tc_set_todo_list">Créer la liste des tâches</string>
+    <string name="tc_update_todo_list">Mettre à jour les tâches en attente</string>
     <string name="tc_list_sessions">Regarder les conversations précédentes</string>
     <string name="tc_read_session">Ouvrir une conversation précédente</string>
     <string name="tc_search_sessions">Rechercher dans les conversations précédentes : %1$s</string>
@@ -83,4 +93,14 @@
     <string name="role_unavailable">Le rôle d\'assistant numérique n\'est pas disponible sur cet appareil.</string>
     <string name="role_already">MongoIA est déjà l\'assistant numérique.</string>
     <string name="role_request_failed">Impossible de demander le rôle d\'assistant : %1$s</string>
+
+    <!-- ask_user dialog -->
+    <string name="ask_title">Question</string>
+    <string name="ask_answer">Répondre</string>
+    <string name="ask_hint">Écris ta réponse…</string>
+
+    <!-- pending task list -->
+    <string name="todo_title">Tâches en attente</string>
+    <string name="todo_hide">Masquer</string>
+    <string name="todo_show">Afficher</string>
 </resources>

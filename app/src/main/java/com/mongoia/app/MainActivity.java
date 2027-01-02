@@ -24,6 +24,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 
 public class MainActivity extends Activity {
@@ -39,9 +40,15 @@ public class MainActivity extends Activity {
 
     private GLSurfaceView surface;
     private FrameLayout rootView;
-    private View overlay;          /* full screen settings / protected apps view */
+    private View overlay;          /* full screen settings / protected apps / ask_user view */
+    /* pending ask_user question: the tools thread waits on it until the user answers or cancels */
+    private java.util.concurrent.CompletableFuture<String[]> questionAnswer;
     private View chatPanel;        /* log + answer */
     private View inputBar;         /* the "Pregunta a MongoIA..." row */
+    private LinearLayout todoPanel; /* pending task list (set_todo_list), above the input bar */
+    private String[] todoTasks = new String[0];
+    private boolean[] todoDone = new boolean[0];
+    private boolean todoCollapsed;  /* "hide" on the panel: only its header line is shown */
     private View versionLabel;     /* build label shown for a few seconds at start */
 
     private static final long VERSION_LABEL_MS = 10000;
@@ -54,6 +61,8 @@ public class MainActivity extends Activity {
     private TextView logText;
     private android.widget.ScrollView logScroll;
     private EditText input;
+    private ImageButton sendBtn;    /* blue arrow = send; red square while an answer is coming */
+    private boolean requestActive;  /* an answer from the LLM is in flight (stop button shown) */
     private final android.text.SpannableStringBuilder logContent = new android.text.SpannableStringBuilder();
     private final java.util.List<FadeSpan> fadeSpans = new java.util.ArrayList<>();
     /* spannable the fade spans were last added to (the TextView's own text or logContent) */
@@ -104,23 +113,38 @@ public class MainActivity extends Activity {
         }
     }
     private int streamStart = -1;
-    /* last partial Markdown rendered, so identical updates are not rendered twice */
+    /* last partial Markdown received, so identical updates are not rendered twice */
     private String lastStreamMd = null;
+    /* last Markdown actually rendered, and when: partial updates arrive many times per second,
+       so the answer is re-rendered at most every STREAM_RENDER_MS (the last one always wins) */
+    private String lastRenderedMd = null;
+    private long lastStreamRenderAt = 0;
+    private String pendingStreamMd = null;
+    private boolean streamRenderScheduled = false;
+    /* the restored conversation is scrolled to the newest line once the chat is shown */
+    private boolean scrollToBottomOnShow = false;
+    private static final long STREAM_RENDER_MS = 120;
+    /* the chat log on screen keeps only its last MAX_LOG_CHARS characters */
+    private static final int MAX_LOG_CHARS = 20000;
     /* increments on every new question and on every session change: callbacks of an older
        request (still in flight) are dropped instead of writing into the new conversation */
     private int requestGen = 0;
 
     private SpeechRecognizer recognizer;
     private boolean listening;
-    private boolean fingerDown;
     private TextToSpeech tts;
     private boolean ttsReady = false;
     private final java.util.concurrent.atomic.AtomicInteger speechQueue =
             new java.util.concurrent.atomic.AtomicInteger();
     private final AudioScope audioScope = new AudioScope();
-    private String locationStr = "";
+    private volatile String locationStr = "";
+    /* the read of the last known location started by fetchLocation(); the chat thread waits
+       for it when it builds the reminder of the message */
+    private volatile java.util.concurrent.CompletableFuture<String> pendingLocation;
     private final StringBuilder speechPending = new StringBuilder();
     private int speechProcessed = 0;
+    /* the user touched to talk: the voice stops and the rest of this answer is not spoken */
+    private boolean speechSuppressed;
     private int utteranceSeq = 0;
     private final android.os.Handler uiHandler = new android.os.Handler(android.os.Looper.getMainLooper());
     private Runnable pendingRecord;
@@ -162,6 +186,26 @@ public class MainActivity extends Activity {
         }
     }
 
+    /* The synthesizer speaks the language of Settings (the one the STT and the UI use): the
+       exact locale first, then the language alone if the engine has no voice for that region,
+       then Spanish for Catalan (as before); with none the engine default is kept.
+       The order of the candidates is in SpeechLang.ttsFallbacks(). */
+    private void applyTtsLanguage() {
+        String lang = new SharedPreferencesHelper(this).getString("lang", "ca-ES");
+        Locale loc = null;
+        int r = TextToSpeech.LANG_NOT_SUPPORTED;
+        for (Locale candidate : SpeechLang.ttsFallbacks(lang)) {
+            loc = candidate;
+            r = tts.setLanguage(candidate);
+            if (r != TextToSpeech.LANG_MISSING_DATA && r != TextToSpeech.LANG_NOT_SUPPORTED) {
+                break;
+            }
+        }
+        android.util.Log.i("MongoIA", "TTS language " + lang + " -> " + loc + " ("
+                + (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED
+                        ? "not available, engine default" : "ok") + ")");
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -173,6 +217,11 @@ public class MainActivity extends Activity {
         surface = new GLSurfaceView(this);
         surface.setEGLContextClientVersion(2);
         surface.setRenderer(new GLRenderer());
+        /* Continuous on purpose: the figure is always moving (the idle dance in the shader is
+           driven by uTime and the frame uses real dt, so it runs at the same speed at any frame
+           rate). The GL thread only draws while the activity is resumed: onPause() calls
+           surface.onPause() and onResume() calls surface.onResume(), so nothing is rendered in
+           the background or with the screen off. */
         surface.setRenderMode(GLSurfaceView.RENDERMODE_CONTINUOUSLY);
         root.addView(surface, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -183,9 +232,10 @@ public class MainActivity extends Activity {
 
         LinearLayout textBox = new LinearLayout(this);
         textBox.setOrientation(LinearLayout.VERTICAL);
-        /* the log fills the whole screen; the padding leaves room for the settings button (top)
-           and the input bar (bottom) */
-        textBox.setPadding(32, dp(56), 32, dp(88));
+        /* the chat keeps the space above the bottom bar (task list + input row), so the bar
+           takes real space and the chat grows or shrinks with it; the top padding leaves room
+           for the settings button */
+        textBox.setPadding(32, dp(56), 32, dp(8));
 
         logScroll = new android.widget.ScrollView(this);
         /* the scrollbar is drawn by the GL renderer so the waveform passes over it */
@@ -228,8 +278,16 @@ public class MainActivity extends Activity {
         textBox.addView(logScroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        root.addView(textBox, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        LinearLayout bottomBar = new LinearLayout(this);
+        bottomBar.setOrientation(LinearLayout.VERTICAL);
+
+        /* the pending task list (set_todo_list / update_todo_list) sits just above the input bar */
+        todoPanel = new LinearLayout(this);
+        todoPanel.setOrientation(LinearLayout.VERTICAL);
+        todoPanel.setPadding(16, 8, 16, 0);
+        todoPanel.setVisibility(View.GONE);
+        bottomBar.addView(todoPanel, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
@@ -262,7 +320,7 @@ public class MainActivity extends Activity {
         inputBox.setOnTouchListener(recordOnLog);
         input.setOnTouchListener(recordOnLog);
 
-        ImageButton sendBtn = new ImageButton(this);
+        sendBtn = new ImageButton(this);
         sendBtn.setImageResource(android.R.drawable.ic_menu_send);
         sendBtn.setContentDescription(getString(R.string.send));
         sendBtn.setBackgroundColor(Color.TRANSPARENT);
@@ -272,14 +330,30 @@ public class MainActivity extends Activity {
                 Gravity.END | Gravity.CENTER_VERTICAL);
         sendLp.setMargins(0, 0, dp(4), 0);
         inputBox.addView(sendBtn, sendLp);
-        sendBtn.setOnClickListener(v -> send());
+        sendBtn.setOnClickListener(v -> {
+            if (requestActive) {
+                stopResponse();
+            } else {
+                send();
+            }
+        });
 
         row.addView(inputBox, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        root.addView(row, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM));
+        bottomBar.addView(row, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        /* the chat takes the whole height left above the bottom bar: the task list and the
+           input row are not drawn over the chat but push its bottom edge up */
+        LinearLayout column = new LinearLayout(this);
+        column.setOrientation(LinearLayout.VERTICAL);
+        column.addView(textBox, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        column.addView(bottomBar, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(column, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         /* small build label at the very bottom centre: hidden after 10 s or as soon as the
            chat panel (text box) is opened */
@@ -323,10 +397,7 @@ public class MainActivity extends Activity {
             android.util.Log.i("MongoIA", "TTS init: " + status);
             if (status == TextToSpeech.SUCCESS) {
                 ttsReady = true;
-                int r = tts.setLanguage(new Locale("ca", "ES"));
-                if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) {
-                    tts.setLanguage(new Locale("es", "ES"));
-                }
+                applyTtsLanguage();
                 tts.setSpeechRate(1.0f);
                 tts.setOnUtteranceProgressListener(new android.speech.tts.UtteranceProgressListener() {
                     @Override public void onStart(String utteranceId) {}
@@ -338,8 +409,23 @@ public class MainActivity extends Activity {
 
         settings.setOnClickListener(v -> showSettings());
         requestLocation();
+        /* decrypt the API key in the background: opening Settings or sending a question must not
+           pay the Keystore key generation on the main thread */
+        SecretStore.warmUp(this);
         PhoneTools.setImageListener((bytes, caption) ->
                 runOnUiThread(() -> appendImageThumbnail(bytes, caption)));
+        PhoneTools.setQuestionListener(this::askUser);
+        PhoneTools.setFormulaListener(this::showFormula);
+        PhoneTools.setFileShareListener(this::onFileShared);
+        PhoneTools.setTodoListener((tasks, done) ->
+                runOnUiThread(() -> {
+                    if (todoPanel != null) todoPanel.post(() -> showTodoList(tasks, done));
+                }));
+        /* the conversation goes on from where it was: the last session is resumed both in the
+           model's history and on the chat log, with its own task list (only Back starts a new
+           one, and then the tasks are gone) */
+        restoreChatLog(Sessions.resumeLast(this));
+        PhoneTools.syncTodoList();
         handleAssistIntent(getIntent());
     }
 
@@ -361,14 +447,27 @@ public class MainActivity extends Activity {
             android.app.assist.AssistContent content =
                     intent.getParcelableExtra(AssistContext.EXTRA_ASSIST_CONTENT);
             if (structure != null || content != null) {
+                /* the intent brings the screen itself: it replaces any previous one */
+                AssistContext.reset();
                 AssistContext.store(this, structure, content);
+            } else if (!intent.getBooleanExtra(AssistContext.EXTRA_ALREADY_STORED, false)) {
+                /* an invocation without data must not inherit the screen of an older one; the
+                   voice interaction session stores its own data and marks the intent */
+                AssistContext.reset();
             }
         } catch (Exception e) {
             android.util.Log.i("MongoIA", "assist data failed: " + e);
         }
         /* the intent is consumed: the next invocation starts it over */
         intent.setAction(android.content.Intent.ACTION_MAIN);
+        if (android.os.Build.VERSION.SDK_INT < 27) {
+            /* showWhenLocked / turnScreenOn in the manifest are API 27+ */
+            getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+                    | android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON);
+        }
         setChatVisible(true);
+        /* invoked to talk: the voice is silenced right away, not 350 ms later */
+        silenceSpeechForUser();
         /* the assistant is ready to listen as soon as it opens */
         uiHandler.postDelayed(this::startRecording, 350);
     }
@@ -423,6 +522,139 @@ public class MainActivity extends Activity {
             if (caption != null && !caption.trim().isEmpty()) logContent.append(caption.trim()).append('\n');
             refreshLog();
         } catch (Exception ignored) {}
+    }
+
+    /* Called from the tools thread (show_formula): draws the formula and adds it to the chat */
+    private String showFormula(String latex) {
+        android.graphics.Bitmap bmp;
+        try {
+            int maxW = Math.max(dp(120),
+                    getResources().getDisplayMetrics().widthPixels - 2 * 32 - dp(8));
+            bmp = Formula.render(latex, dp(21), maxW, dp(300), Color.parseColor("#EAF2FF"));
+        } catch (Exception e) {
+            return e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+        }
+        runOnUiThread(() -> appendFormula(bmp));
+        return null;
+    }
+
+    /* a formula drawn by Formula.render (transparent background): centred on its own line;
+       tapping it opens a PNG with a dark backing so it shows in any viewer */
+    private void appendFormula(android.graphics.Bitmap bmp) {
+        try {
+            android.graphics.Bitmap full = android.graphics.Bitmap.createBitmap(
+                    bmp.getWidth(), bmp.getHeight(), android.graphics.Bitmap.Config.ARGB_8888);
+            android.graphics.Canvas canvas = new android.graphics.Canvas(full);
+            canvas.drawColor(Color.parseColor("#101418"));
+            canvas.drawBitmap(bmp, 0f, 0f, null);
+            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+            full.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, bos);
+            final android.net.Uri uri = saveShownImage(bos.toByteArray());
+
+            logContent.append('\n');
+            int start = logContent.length();
+            logContent.append(" ");
+            logContent.setSpan(new FadeImageSpan(this, bmp), start, start + 1,
+                    android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            if (uri != null) {
+                logContent.setSpan(new android.text.style.ClickableSpan() {
+                    @Override public void onClick(View widget) {
+                        openImageFile(uri);
+                    }
+                    @Override public void updateDrawState(android.text.TextPaint ds) {
+                        ds.setUnderlineText(false);
+                    }
+                }, start, start + 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+            logContent.append('\n');
+            logContent.setSpan(new android.text.style.AlignmentSpan.Standard(
+                            android.text.Layout.Alignment.ALIGN_CENTER),
+                    start, logContent.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            refreshLog();
+        } catch (Exception e) {
+            android.util.Log.i("MongoIA", "formula not added: " + e);
+        }
+    }
+
+    /* Called from the tools thread (show_file): the file is already copied to cacheDir/shared */
+    private void onFileShared(String name, String mime, String uri) {
+        runOnUiThread(() -> appendFileCard(name, mime, uri));
+    }
+
+    /* A file offered in the chat (show_file): a tile like the ones of a file explorer — the icon
+       of the file type (by extension, with its colour) on top and the name with its extension
+       underneath, centred; tapping any of it opens the system dialog to choose the app */
+    private void appendFileCard(String name, String mime, String uriStr) {
+        try {
+            final android.net.Uri uri = android.net.Uri.parse(uriStr);
+            final String displayName = name == null || name.trim().isEmpty() ? "file" : name.trim();
+            final String openMime = mime;
+            FileTypes.Kind kind = FileTypes.kindOf(displayName);
+            int iconSize = dp(44);
+            android.graphics.Bitmap icon = null;
+            android.graphics.drawable.Drawable d = getDrawable(FileTypes.iconOf(kind));
+            if (d != null) {
+                d = d.mutate();
+                d.setTint(FileTypes.colorOf(kind));
+                d.setBounds(0, 0, iconSize, iconSize);
+                icon = android.graphics.Bitmap.createBitmap(iconSize, iconSize,
+                        android.graphics.Bitmap.Config.ARGB_8888);
+                d.draw(new android.graphics.Canvas(icon));
+            }
+            logContent.append('\n');
+            int start = logContent.length();
+            logContent.append(" ");
+            if (icon != null) {
+                logContent.setSpan(new FadeImageSpan(this, icon), start, start + 1,
+                        android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+            logContent.append('\n');
+            int nameStart = logContent.length();
+            logContent.append(displayName);
+            int nameEnd = logContent.length();
+            logContent.setSpan(new android.text.style.ForegroundColorSpan(
+                    Color.parseColor("#BFD8FF")), start, nameEnd,
+                    android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            logContent.setSpan(new android.text.style.RelativeSizeSpan(0.85f),
+                    nameStart, nameEnd, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            logContent.setSpan(new android.text.style.StyleSpan(android.graphics.Typeface.BOLD),
+                    nameStart, nameEnd, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            logContent.setSpan(new android.text.style.ClickableSpan() {
+                @Override public void onClick(View widget) {
+                    openFileWithChooser(uri, openMime, displayName);
+                }
+                @Override public void updateDrawState(android.text.TextPaint ds) {
+                    ds.setUnderlineText(false);
+                }
+            }, start, nameEnd, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            logContent.setSpan(new android.text.style.AlignmentSpan.Standard(
+                            android.text.Layout.Alignment.ALIGN_CENTER),
+                    start, nameEnd, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            logContent.append('\n');
+            refreshLog();
+        } catch (Exception e) {
+            android.util.Log.i("MongoIA", "file card not added: " + e);
+        }
+    }
+
+    /* the chooser intent that shows the system dialog to pick an app for the file */
+    static android.content.Intent fileChooserIntent(android.net.Uri uri, String mime, String name) {
+        android.content.Intent view = new android.content.Intent(android.content.Intent.ACTION_VIEW)
+                .setDataAndType(uri, mime == null || mime.isEmpty() ? "*/*" : mime)
+                .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        | android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+        return android.content.Intent.createChooser(view, name)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK
+                        | android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
+    }
+
+    /* the system dialog to choose an app for the file */
+    private void openFileWithChooser(android.net.Uri uri, String mime, String name) {
+        try {
+            startActivity(fileChooserIntent(uri, mime, name));
+        } catch (Exception e) {
+            appendLog(getString(R.string.file_open_failed));
+        }
     }
 
     /* Keeps the image in cacheDir/shown (served by SharedImageProvider) and prunes the old ones */
@@ -497,11 +729,37 @@ public class MainActivity extends Activity {
         }
     }
 
+    /* how long the chat thread waits for the location read before sending the question */
+    private static final long LOCATION_WAIT_MS = 400;
+
+    /* getLastKnownLocation is not guaranteed to be instant (it goes through the location
+       service and, with GPS, can take a while), so the read runs on its own thread; the
+       caller gets the value back through locationForQuestion() when it needs it */
     private void fetchLocation() {
+        if (checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)
+                != PackageManager.PERMISSION_GRANTED
+                && checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)
+                        != PackageManager.PERMISSION_GRANTED) {
+            return;
+        }
+        final java.util.concurrent.CompletableFuture<String> f =
+                new java.util.concurrent.CompletableFuture<>();
+        pendingLocation = f;
+        Thread t = new Thread(() -> {
+            String loc = readLocation();
+            if (loc != null && !loc.isEmpty()) locationStr = loc;
+            f.complete(locationStr);
+        }, "mongoia-location");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /* blocking read, only called from the thread started by fetchLocation() */
+    private String readLocation() {
         try {
             android.location.LocationManager lm =
                     (android.location.LocationManager) getSystemService(Context.LOCATION_SERVICE);
-            if (lm == null) return;
+            if (lm == null) return null;
             android.location.Location loc = null;
             for (String p : new String[]{android.location.LocationManager.GPS_PROVIDER,
                     android.location.LocationManager.NETWORK_PROVIDER}) {
@@ -511,10 +769,24 @@ public class MainActivity extends Activity {
                 } catch (SecurityException ignored) {}
             }
             if (loc != null) {
-                locationStr = String.format(Locale.US, "%.3f, %.3f",
+                return String.format(Locale.US, "%.3f, %.3f",
                         loc.getLatitude(), loc.getLongitude());
             }
         } catch (Exception ignored) {}
+        return null;
+    }
+
+    /* Location for the question being sent. Called on the chat thread (not the UI thread):
+       waits at most LOCATION_WAIT_MS for the read started by fetchLocation() and falls back
+       to the last value known. */
+    private String locationForQuestion() {
+        java.util.concurrent.CompletableFuture<String> f = pendingLocation;
+        if (f == null) return locationStr;
+        try {
+            return f.get(LOCATION_WAIT_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (Exception e) {
+            return locationStr;
+        }
     }
 
     private void styleDialogButton(android.widget.Button b, String textColor, String bgColor) {
@@ -620,6 +892,28 @@ public class MainActivity extends Activity {
         });
         box.addView(spinner);
 
+        TextView nameLabel = new TextView(this);
+        nameLabel.setText(getString(R.string.settings_assistant_name));
+        nameLabel.setTextColor(Color.parseColor("#AAAAAA"));
+        nameLabel.setTextSize(14);
+        nameLabel.setPadding(0, dp(20), 0, dp(4));
+        box.addView(nameLabel);
+
+        final EditText nameField = new EditText(this);
+        nameField.setHint(DeepSeekClient.DEFAULT_ASSISTANT_NAME);
+        nameField.setHintTextColor(Color.parseColor("#666666"));
+        nameField.setTextColor(Color.WHITE);
+        nameField.setInputType(InputType.TYPE_CLASS_TEXT);
+        nameField.setSingleLine(true);
+        nameField.setText(prefs.getString(DeepSeekClient.PREF_ASSISTANT_NAME, ""));
+        android.graphics.drawable.GradientDrawable nbg = new android.graphics.drawable.GradientDrawable();
+        nbg.setColor(Color.parseColor("#2A2A2A"));
+        nbg.setCornerRadius(dp(12));
+        nbg.setStroke(dp(1), Color.parseColor("#444444"));
+        nameField.setBackground(nbg);
+        nameField.setPadding(dp(12), dp(10), dp(12), dp(10));
+        box.addView(nameField);
+
         TextView roundsLabel = new TextView(this);
         roundsLabel.setText(getString(R.string.settings_max_tool_rounds));
         roundsLabel.setTextColor(Color.parseColor("#AAAAAA"));
@@ -669,7 +963,12 @@ public class MainActivity extends Activity {
         styleDialogButton(saveBtn, "#7FB3FF", "#2A2A2A");
         saveBtn.setOnClickListener(v -> {
             SecretStore.putApiKey(this, keyField.getText().toString().trim());
-            prefs.putString(DeepSeekClient.PREF_MAX_TOOL_ROUNDS, roundsField.getText().toString().trim());
+            prefs.putString(DeepSeekClient.PREF_ASSISTANT_NAME,
+                    nameField.getText().toString().trim());
+            String rounds = roundsField.getText().toString().trim();
+            /* stored clamped, so the field keeps showing the value that is really used */
+            if (!rounds.isEmpty()) rounds = String.valueOf(DeepSeekClient.parseToolRounds(rounds));
+            prefs.putString(DeepSeekClient.PREF_MAX_TOOL_ROUNDS, rounds);
             String oldLang = prefs.getString("lang", "ca-ES");
             String newLang = langCodes[selected[0]];
             prefs.putString("lang", newLang);
@@ -737,9 +1036,190 @@ public class MainActivity extends Activity {
     }
 
     private void closeOverlay() {
-        if (overlay == null) return;
-        rootView.removeView(overlay);
-        overlay = null;
+        if (overlay != null) {
+            rootView.removeView(overlay);
+            overlay = null;
+        }
+        cancelQuestion();
+    }
+
+    private void cancelQuestion() {
+        java.util.concurrent.CompletableFuture<String[]> f = questionAnswer;
+        questionAnswer = null;
+        if (f != null) f.complete(null);
+    }
+
+    /* Called from the tools thread (ask_user): shows the question and waits for the answer */
+    private String[] askUser(String question, String[] options, boolean multiple) {
+        java.util.concurrent.CompletableFuture<String[]> f = new java.util.concurrent.CompletableFuture<>();
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) {
+                f.complete(null);
+                return;
+            }
+            showQuestionOverlay(question, options, multiple, f);
+        });
+        try {
+            return f.get();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /* ask_user dialog: the question and one element per option (buttons for a single choice,
+       checkboxes for a multiple choice) or a text field when there are no options */
+    private void showQuestionOverlay(String question, String[] options, boolean multiple,
+                                     java.util.concurrent.CompletableFuture<String[]> answer) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(16), dp(20), dp(16));
+        box.setBackgroundColor(Color.BLACK);
+        box.addView(overlayHeader(getString(R.string.ask_title), this::closeOverlay));
+
+        android.widget.ScrollView scroll = new android.widget.ScrollView(this);
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(0, dp(16), 0, dp(8));
+        scroll.addView(body);
+        box.addView(scroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        TextView q = new TextView(this);
+        q.setText(question);
+        q.setTextColor(Color.WHITE);
+        q.setTextSize(20);
+        q.setPadding(0, 0, 0, dp(12));
+        body.addView(q);
+
+        if (options.length > 0 && !multiple) {
+            /* single choice: one button per option; tapping it answers at once */
+            for (final String option : options) {
+                Button b = new Button(this);
+                b.setText(option);
+                styleDialogButton(b, "#EAF2FF", "#2A2A2A");
+                b.setOnClickListener(v -> finishQuestion(new String[]{option}));
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                lp.setMargins(0, dp(10), 0, 0);
+                body.addView(b, lp);
+            }
+            addQuestionButtons(box, null);
+            openQuestion(box, answer);
+            return;
+        }
+
+        if (options.length > 0) {
+            /* multiple choice: checkboxes and a confirm button */
+            final List<android.widget.CheckBox> checks = new ArrayList<>();
+            for (String option : options) {
+                android.widget.CheckBox cb = new android.widget.CheckBox(this);
+                cb.setText(option);
+                cb.setTextColor(Color.WHITE);
+                cb.setTextSize(17);
+                cb.setPadding(dp(4), dp(10), dp(4), dp(10));
+                checks.add(cb);
+                body.addView(cb);
+            }
+            final Button confirm = addQuestionButtons(box, () -> {
+                List<String> chosen = new ArrayList<>();
+                for (android.widget.CheckBox cb : checks) {
+                    if (cb.isChecked()) chosen.add(cb.getText().toString());
+                }
+                finishQuestion(chosen.toArray(new String[0]));
+            });
+            confirm.setEnabled(false);
+            confirm.setAlpha(0.4f);
+            for (android.widget.CheckBox cb : checks) {
+                cb.setOnCheckedChangeListener((b, on) -> {
+                    boolean ready = anyChecked(checks);
+                    confirm.setEnabled(ready);
+                    confirm.setAlpha(ready ? 1f : 0.4f);
+                });
+            }
+            openQuestion(box, answer);
+            return;
+        }
+
+        /* no options: the user writes the answer */
+        EditText field = new EditText(this);
+        field.setHint(getString(R.string.ask_hint));
+        field.setHintTextColor(Color.parseColor("#666666"));
+        field.setTextColor(Color.WHITE);
+        field.setTextSize(17);
+        field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+        bg.setColor(Color.parseColor("#2A2A2A"));
+        bg.setCornerRadius(dp(12));
+        bg.setStroke(dp(1), Color.parseColor("#444444"));
+        field.setBackground(bg);
+        field.setPadding(dp(12), dp(10), dp(12), dp(10));
+        body.addView(field);
+        final Button confirm = addQuestionButtons(box, () -> {
+            String text = field.getText().toString().trim();
+            if (!text.isEmpty()) finishQuestion(new String[]{text});
+        });
+        confirm.setEnabled(false);
+        confirm.setAlpha(0.4f);
+        field.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void afterTextChanged(android.text.Editable s) {
+                boolean ready = s.toString().trim().length() > 0;
+                confirm.setEnabled(ready);
+                confirm.setAlpha(ready ? 1f : 0.4f);
+            }
+        });
+        openQuestion(box, answer);
+    }
+
+    /* shows the question overlay and only then arms it: openOverlay() closes the previous
+       overlay (cancelling a question that was still waiting), so the new future must be
+       attached after that */
+    private void openQuestion(LinearLayout box, java.util.concurrent.CompletableFuture<String[]> answer) {
+        openOverlay(box);
+        questionAnswer = answer;
+    }
+
+    /* bottom row of the question dialog: Answer (only when there is something to confirm) and Cancel */
+    private Button addQuestionButtons(LinearLayout box, Runnable onConfirm) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding(0, dp(16), 0, 0);
+
+        Button confirm = null;
+        if (onConfirm != null) {
+            confirm = new Button(this);
+            confirm.setText(getString(R.string.ask_answer));
+            styleDialogButton(confirm, "#7FB3FF", "#2A2A2A");
+            confirm.setOnClickListener(v -> onConfirm.run());
+            row.addView(confirm, new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        }
+        Button cancel = new Button(this);
+        cancel.setText(getString(R.string.cancel));
+        styleDialogButton(cancel, "#CCCCCC", "#2A2A2A");
+        cancel.setOnClickListener(v -> closeOverlay());
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        if (confirm != null) clp.setMargins(dp(12), 0, 0, 0);
+        row.addView(cancel, clp);
+
+        box.addView(row);
+        return confirm;
+    }
+
+    private static boolean anyChecked(List<android.widget.CheckBox> checks) {
+        for (android.widget.CheckBox cb : checks) {
+            if (cb.isChecked()) return true;
+        }
+        return false;
+    }
+
+    private void finishQuestion(String[] answer) {
+        java.util.concurrent.CompletableFuture<String[]> f = questionAnswer;
+        questionAnswer = null;
+        closeOverlay();
+        if (f != null) f.complete(answer);
     }
 
     /* back arrow button + title, used by the full screen views */
@@ -902,7 +1382,22 @@ public class MainActivity extends Activity {
 
     /* ----------------------------- Chat ----------------------------- */
 
+    /* Drops the oldest part of the log once it goes over MAX_LOG_CHARS: a very long
+       conversation must not grow the TextView (and its layout) without bound. */
+    private void trimLog() {
+        int excess = logContent.length() - MAX_LOG_CHARS;
+        if (excess <= 0) return;
+        /* cut at the next line break so no line is left half cut */
+        int cut = excess;
+        while (cut < logContent.length() && logContent.charAt(cut) != '\n') cut++;
+        if (cut >= logContent.length()) cut = excess;
+        else cut++;
+        logContent.delete(0, cut);
+        if (streamStart >= 0) streamStart = Math.max(0, streamStart - cut);
+    }
+
     private void refreshLog() {
+        trimLog();
         /* only auto-scroll down if the user was already at the bottom; if they scrolled up, don't force it */
         boolean atBottom = !logScroll.canScrollVertically(1);
         fadeHash = -1;
@@ -999,6 +1494,21 @@ public class MainActivity extends Activity {
             dest.setSpan(span, start, end, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             fadeSpans.add(span);
         }
+        /* the background boxes (inline code, code blocks) fade with the text they hold; a block
+           that spans several lines takes the opacity of the most faded one */
+        for (FadeBgSpan bg : logContent.getSpans(0, logContent.length(), FadeBgSpan.class)) {
+            int at = logContent.getSpanStart(bg);
+            int to = logContent.getSpanEnd(bg);
+            if (at < 0) continue;
+            int from = layout.getLineForOffset(Math.min(at, logContent.length() - 1));
+            int until = layout.getLineForOffset(
+                    Math.max(at, Math.min(to - 1, logContent.length() - 1)));
+            float a = 1f;
+            for (int l = from; l <= until && l < count; l++) {
+                if (l >= 0) a = Math.min(a, alphas[l]);
+            }
+            bg.setAlpha(a);
+        }
         /* the images of the log follow the opacity of the line they sit on */
         for (FadeImageSpan img : images) {
             int at = logContent.getSpanStart(img);
@@ -1054,11 +1564,68 @@ public class MainActivity extends Activity {
         refreshLog();
     }
 
-    /* streaming answer: replaces the trailing part with the rendered Markdown */
+    /* The chat of the resumed session (restart / update): the same questions and answers the
+       live chat showed, so the user sees the conversation continue. */
+    private void restoreChatLog(Sessions.Session s) {
+        logContent.clear();
+        if (s == null) return;
+        for (int i = 0; i < s.messages.length(); i++) {
+            org.json.JSONObject m = s.messages.optJSONObject(i);
+            if (m == null) continue;
+            String role = m.optString("role", "");
+            if (!"user".equals(role) && !"assistant".equals(role)) continue;
+            String content = m.optString("content", "");
+            if ("user".equals(role)) content = Sessions.stripMeta(content);
+            content = content.trim();
+            if (content.isEmpty()) continue;
+            if ("user".equals(role)) {
+                logContent.append('\n');
+                int start = logContent.length();
+                logContent.append(content);
+                logContent.setSpan(new android.text.style.ForegroundColorSpan(
+                        Color.parseColor("#FFD54F")), start, logContent.length(),
+                        android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                logContent.append('\n');
+            } else {
+                logContent.append(Markdown.render(content));
+                logContent.append('\n');
+            }
+        }
+        if (logContent.length() == 0) return;
+        refreshLog();
+        scrollToBottomOnShow = true;
+    }
+
+    /* streaming answer: replaces the trailing part with the rendered Markdown, at most every
+       STREAM_RENDER_MS (the partial updates arrive many times per second and each one used to
+       re-render the whole answer and re-set the whole log) */
     private void renderStreamAnswer(String md) {
         /* the same text can arrive twice (throttled partial + final flush) */
         if (md == null || md.equals(lastStreamMd)) return;
         lastStreamMd = md;
+        long wait = STREAM_RENDER_MS - (android.os.SystemClock.uptimeMillis() - lastStreamRenderAt);
+        if (wait <= 0) {
+            streamRenderNow(md);
+            return;
+        }
+        pendingStreamMd = md;
+        if (!streamRenderScheduled) {
+            streamRenderScheduled = true;
+            logText.postDelayed(streamRenderFlush, wait);
+        }
+    }
+
+    private final Runnable streamRenderFlush = () -> {
+        streamRenderScheduled = false;
+        String md = pendingStreamMd;
+        pendingStreamMd = null;
+        if (md != null) streamRenderNow(md);
+    };
+
+    private void streamRenderNow(String md) {
+        if (md.equals(lastRenderedMd)) return;
+        lastRenderedMd = md;
+        lastStreamRenderAt = android.os.SystemClock.uptimeMillis();
         if (streamStart < 0) streamStart = logContent.length();
         if (streamStart > logContent.length()) streamStart = logContent.length();
         logContent.delete(streamStart, logContent.length());
@@ -1066,7 +1633,18 @@ public class MainActivity extends Activity {
         refreshLog();
     }
 
+    /* drops a partial render still waiting for its moment and forgets the streamed text */
+    private void resetStreamRender() {
+        if (streamRenderScheduled) {
+            logText.removeCallbacks(streamRenderFlush);
+            streamRenderScheduled = false;
+        }
+        pendingStreamMd = null;
+        lastRenderedMd = null;
+    }
+
     private void clearStreamAnswer() {
+        resetStreamRender();
         lastStreamMd = null;
         if (streamStart < 0) return;
         if (streamStart > logContent.length()) streamStart = logContent.length();
@@ -1076,6 +1654,7 @@ public class MainActivity extends Activity {
     }
 
     private void endStreamAnswer(String md) {
+        resetStreamRender();
         lastStreamMd = null;
         if (streamStart < 0) streamStart = logContent.length();
         if (streamStart > logContent.length()) streamStart = logContent.length();
@@ -1096,11 +1675,19 @@ public class MainActivity extends Activity {
         input.setText("");
         appendQuestion(q);
 
+        /* a new question is asked: its answer is spoken again (the user's talk-to-mute only
+           silenced the previous one) */
+        speechSuppressed = false;
         resetSpeech();
         setThinkingGL(1f);
+        /* starts the read on a background thread; the chat thread waits for it (bounded)
+           when it builds the reminder of this message */
         fetchLocation();
         final int gen = ++requestGen;
-        DeepSeekClient.ask(this, q, fromVoice, locationStr, new DeepSeekClient.Callback() {
+        /* the send arrow becomes the red stop square while the answer comes */
+        requestActive = true;
+        setStopIcon(true);
+        DeepSeekClient.ask(this, q, fromVoice, this::locationForQuestion, new DeepSeekClient.Callback() {
             @Override
             public void onPartial(String text) {
                 runOnUiThread(() -> {
@@ -1119,6 +1706,8 @@ public class MainActivity extends Activity {
             public void onResult(String text) {
                 runOnUiThread(() -> {
                     if (gen != requestGen) return;
+                    requestActive = false;
+                    setStopIcon(false);
                     setThinkingGL(0f);
                     endStreamAnswer(text);
                     feedSpeech(text);
@@ -1138,6 +1727,8 @@ public class MainActivity extends Activity {
             public void onError(String message) {
                 runOnUiThread(() -> {
                     if (gen != requestGen) return;
+                    requestActive = false;
+                    setStopIcon(false);
                     setThinkingGL(0f);
                     clearStreamAnswer();
                     resetSpeech();
@@ -1145,6 +1736,40 @@ public class MainActivity extends Activity {
                 });
             }
         });
+    }
+
+    /* the send button: blue arrow when idle, red square while an answer is in flight */
+    private void setStopIcon(boolean stop) {
+        if (sendBtn == null) return;
+        if (stop) {
+            sendBtn.setImageResource(R.drawable.ic_stop);
+            sendBtn.setColorFilter(Color.parseColor("#EF5350"));
+            sendBtn.setContentDescription(getString(R.string.stop_answer));
+        } else {
+            sendBtn.setImageResource(android.R.drawable.ic_menu_send);
+            sendBtn.setColorFilter(Color.parseColor("#7FB3FF"));
+            sendBtn.setContentDescription(getString(R.string.send));
+        }
+    }
+
+    /* The stop button: closes the answer in flight. The stream is cut (DeepSeekClient.cancel),
+       the callbacks of this request are dropped by bumping requestGen, the voice stops and
+       what had already been streamed stays on screen. */
+    private void stopResponse() {
+        if (!requestActive) return;
+        requestActive = false;
+        requestGen++;
+        DeepSeekClient.cancel();
+        setThinkingGL(0f);
+        resetSpeech();
+        if (pendingStreamMd != null) {
+            streamRenderNow(pendingStreamMd);
+        }
+        resetStreamRender();
+        lastStreamMd = null;
+        streamStart = -1;
+        refreshLog();
+        setStopIcon(false);
     }
 
     /* -------------------------- TTS en streaming -------------------------- */
@@ -1157,6 +1782,13 @@ public class MainActivity extends Activity {
         audioScope.stop();
         setSpeakingGL(0f);
         if (ttsReady) tts.stop();
+    }
+
+    /* The user touches to talk: TTS stops now and the remaining sentences of the answer are
+       not spoken (suppressed until the next question). */
+    private void silenceSpeechForUser() {
+        speechSuppressed = true;
+        resetSpeech();
     }
 
     /* the waveform reacts while the assistant talks */
@@ -1178,6 +1810,7 @@ public class MainActivity extends Activity {
 
     /* Accumulates the new (Markdown) text and synthesizes the complete sentences */
     private void feedSpeech(String fullMarkdown) {
+        if (speechSuppressed) return;
         if (fullMarkdown == null || fullMarkdown.length() <= speechProcessed) return;
         speechPending.append(fullMarkdown.substring(speechProcessed));
         speechProcessed = fullMarkdown.length();
@@ -1185,6 +1818,10 @@ public class MainActivity extends Activity {
     }
 
     private void drainSpeech(boolean flush) {
+        if (speechSuppressed) {
+            speechPending.setLength(0);
+            return;
+        }
         while (speechPending.length() > 0) {
             int cut = sentenceEnd(speechPending, flush);
             if (cut <= 0) break;
@@ -1196,7 +1833,7 @@ public class MainActivity extends Activity {
     }
 
     private void speakSentence(String plain) {
-        if (plain.isEmpty() || !ttsReady) return;
+        if (speechSuppressed || plain.isEmpty() || !ttsReady) return;
         android.util.Log.i("MongoIA", "TTS: " + plain.length() + " chars");
         speechQueue.incrementAndGet();
         audioScope.start();
@@ -1252,6 +1889,8 @@ public class MainActivity extends Activity {
     /* ------------------------------ STT ----------------------------- */
 
     private void startRecording() {
+        /* the user touches to talk: the assistant's voice stops at once and does not go on */
+        silenceSpeechForUser();
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
                 != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_AUDIO);
@@ -1300,6 +1939,8 @@ public class MainActivity extends Activity {
                     appendLog(noHeardMsg());
                     return;
                 }
+                /* text the user typed (before or while the mic was open) is never overwritten */
+                if (mergeWithTypedText(text)) return;
                 input.setText(text);
                 send(true);
             }
@@ -1332,6 +1973,18 @@ public class MainActivity extends Activity {
 
     private void stopRecording() {
         if (listening) recognizer.stopListening();
+    }
+
+    /* Adds the dictation after the text that is already in the box and returns true when there
+       was some: what the user typed (before or while the mic was open) is never overwritten,
+       and the message is left for the user to send. */
+    private boolean mergeWithTypedText(String dictation) {
+        String typed = input.getText().toString().trim();
+        if (typed.isEmpty()) return false;
+        String merged = typed + " " + dictation;
+        input.setText(merged);
+        input.setSelection(merged.length());
+        return true;
     }
 
     private void endListening() {
@@ -1391,6 +2044,7 @@ public class MainActivity extends Activity {
             appendLog(noHeardMsg());
             return;
         }
+        if (mergeWithTypedText(text)) return;
         input.setText(text);
         send(true);
     }
@@ -1418,7 +2072,6 @@ public class MainActivity extends Activity {
                     down[1] = ev.getY();
                     scrolling[0] = false;
                     recording[0] = false;
-                    fingerDown = true;
                     cancelPendingRecord();
                     pendingRecord = () -> {
                         recording[0] = true;
@@ -1441,7 +2094,6 @@ public class MainActivity extends Activity {
                     }
                     break;
                 case MotionEvent.ACTION_UP:
-                    fingerDown = false;
                     cancelPendingRecord();
                     if (!scrolling[0] && recording[0]) {
                         recording[0] = false;
@@ -1451,7 +2103,6 @@ public class MainActivity extends Activity {
                     }
                     break;
                 case MotionEvent.ACTION_CANCEL:
-                    fingerDown = false;
                     cancelPendingRecord();
                     if (recording[0]) {
                         recording[0] = false;
@@ -1510,9 +2161,11 @@ public class MainActivity extends Activity {
             return;
         }
         if (requestCode == REQ_AUDIO) {
-            /* the permission dialog pauses the activity and drops the gesture: only record if the finger is still down */
+            /* The dialog pauses the activity and drops the touch gesture, but the user did ask
+               to talk (holding the screen or invoking the assistant): once granted the recording
+               starts, and the recognizer ends it on silence (as when the assistant opens). */
             if (granted) {
-                if (fingerDown) startRecording();
+                startRecording();
             } else {
                 appendLog(getString(R.string.mic_permission_denied));
             }
@@ -1550,6 +2203,7 @@ public class MainActivity extends Activity {
         if (a == null) return;
         a.runOnUiThread(() -> {
             a.logContent.clear();
+            a.resetStreamRender();
             a.streamStart = -1;
             a.lastStreamMd = null;
             a.refreshLog();
@@ -1564,6 +2218,11 @@ public class MainActivity extends Activity {
         audioScope.stop();
         destroyRecognizer();
         PhoneTools.setImageListener(null);
+        PhoneTools.setQuestionListener(null);
+        PhoneTools.setFormulaListener(null);
+        PhoneTools.setFileShareListener(null);
+        PhoneTools.setTodoListener(null);
+        cancelQuestion();
         if (tts != null) {
             tts.stop();
             tts.shutdown();
@@ -1658,7 +2317,12 @@ public class MainActivity extends Activity {
             if (imm != null) imm.hideSoftInputFromWindow(logText.getWindowToken(), 0);
             input.clearFocus();
         }
-        for (View v : new View[]{chatPanel, inputBar}) {
+        for (View v : new View[]{chatPanel, inputBar, todoPanel}) {
+            if (v == null) continue;
+            if (v == todoPanel && todoPanel.getChildCount() == 0) {
+                v.setVisibility(View.GONE);
+                continue;
+            }
             v.animate().cancel();
             if (visible) {
                 v.setAlpha(0f);
@@ -1672,10 +2336,103 @@ public class MainActivity extends Activity {
         if (visible) {
             applyTextFade();
             updateScrollBar();
+            if (scrollToBottomOnShow) {
+                scrollToBottomOnShow = false;
+                logScroll.post(() -> logScroll.fullScroll(View.FOCUS_DOWN));
+            }
         } else if (surface != null) {
             /* no scroll indicator while the chat is hidden */
             surface.queueEvent(() -> GLRenderer.setScroll(0f, 1f));
         }
+    }
+
+    /* Pending task list (set_todo_list / update_todo_list): a small panel above the input bar */
+    private void showTodoList(String[] tasks, boolean[] done) {
+        if (todoPanel == null) return;
+        boolean empty = tasks == null || tasks.length == 0;
+        todoTasks = empty ? new String[0] : tasks;
+        todoDone = empty ? new boolean[0] : done;
+        /* a new list starts expanded; while it exists the user's hide/show choice is kept */
+        if (empty) todoCollapsed = false;
+        renderTodoPanel();
+    }
+
+    /* the panel is a card with its header (title, counter, hide/show button) and, unless it is
+       collapsed to that single line, one line per task */
+    private void renderTodoPanel() {
+        todoPanel.removeAllViews();
+        int n = todoTasks.length;
+        if (n == 0) {
+            todoPanel.setVisibility(View.GONE);
+            return;
+        }
+
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+        bg.setColor(Color.parseColor("#1E1E1E"));
+        bg.setCornerRadius(dp(16));
+        bg.setStroke(dp(1), Color.parseColor("#444444"));
+        card.setBackground(bg);
+        card.setPadding(dp(14), dp(6), dp(14), dp(6));
+
+        int finished = 0;
+        for (int i = 0; i < n; i++) {
+            if (todoDone != null && i < todoDone.length && todoDone[i]) finished++;
+        }
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = new TextView(this);
+        title.setText(getString(R.string.todo_title));
+        title.setTextColor(Color.parseColor("#AAAAAA"));
+        title.setTextSize(12);
+        head.addView(title, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView count = new TextView(this);
+        count.setText(finished + "/" + n);
+        count.setTextColor(Color.parseColor("#AAAAAA"));
+        count.setTextSize(12);
+        head.addView(count);
+        /* open eye = the list is shown, closed eye = collapsed to this header line */
+        ImageButton toggle = new ImageButton(this);
+        toggle.setImageResource(todoCollapsed
+                ? R.drawable.ic_eye_closed : R.drawable.ic_eye_open);
+        toggle.setContentDescription(getString(todoCollapsed
+                ? R.string.todo_show : R.string.todo_hide));
+        toggle.setBackgroundColor(Color.TRANSPARENT);
+        toggle.setScaleType(android.widget.ImageView.ScaleType.CENTER_INSIDE);
+        toggle.setColorFilter(Color.parseColor("#7FB3FF"));
+        toggle.setPadding(dp(6), dp(6), dp(6), dp(6));
+        toggle.setOnClickListener(v -> {
+            todoCollapsed = !todoCollapsed;
+            renderTodoPanel();
+        });
+        LinearLayout.LayoutParams toggleLp = new LinearLayout.LayoutParams(dp(28), dp(28));
+        toggleLp.setMargins(dp(8), 0, 0, 0);
+        head.addView(toggle, toggleLp);
+        card.addView(head);
+
+        if (!todoCollapsed) {
+            for (int i = 0; i < n; i++) {
+                boolean isDone = todoDone != null && i < todoDone.length && todoDone[i];
+                TextView t = new TextView(this);
+                t.setText((isDone ? "\u2611 " : "\u2610 ") + todoTasks[i]);
+                t.setTextSize(15);
+                t.setTextColor(isDone ? Color.parseColor("#777777") : Color.WHITE);
+                if (isDone) {
+                    t.setPaintFlags(t.getPaintFlags()
+                            | android.graphics.Paint.STRIKE_THRU_TEXT_FLAG);
+                }
+                t.setPadding(0, dp(3), 0, dp(3));
+                card.addView(t, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            }
+        }
+        todoPanel.addView(card, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        todoPanel.setVisibility(chatPanel != null && chatPanel.getVisibility() == View.VISIBLE
+                ? View.VISIBLE : View.GONE);
     }
 
     /*
@@ -1701,10 +2458,15 @@ public class MainActivity extends Activity {
         android.util.Log.i("MongoIA", "new session");
         /* drop the answer of any request still in flight (it belongs to the old conversation) */
         requestGen++;
-        DeepSeekClient.resetHistory();
+        DeepSeekClient.cancel();
+        requestActive = false;
+        setStopIcon(false);
+        setThinkingGL(0f);
+        DeepSeekClient.resetHistory(this);
         resetSpeech();
         cancelRecording();
         logContent.clear();
+        resetStreamRender();
         streamStart = -1;
         lastStreamMd = null;
         refreshLog();
@@ -1723,7 +2485,6 @@ public class MainActivity extends Activity {
     protected void onPause() {
         super.onPause();
         /* leaving the app drops the gesture: cancel instead of sending a half utterance */
-        fingerDown = false;
         cancelPendingRecord();
         cancelRecording();
         surface.onPause();

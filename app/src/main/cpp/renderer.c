@@ -13,8 +13,12 @@ static int viewW = 1, viewH = 1;
 
 static float timeS = 0.0f;
 static double lastFrameAt = 0.0;
-static float level = 0.0f;       /* microphone level (0..1) */
-static float speaking = 0.0f;    /* 1 while the TTS is talking */
+/* loudness (0..1) of the microphone or of the assistant's voice; read and written under audioLock */
+static float level = 0.0f;
+/* 1 while the TTS is talking. The setters are queued to the GL thread today, so the reads in
+   the frame live on the same thread, but the flag is volatile like `thinking`/`listening` so
+   a direct call from another thread stays well defined */
+static volatile float speaking = 0.0f;
 static float smoothLevel = 0.0f;
 static float smoothSpeak = 0.0f;
 static volatile float thinking = 0.0f;
@@ -24,12 +28,10 @@ static float smoothListen = 0.0f;
 static volatile float scrollPos = 0.0f;   /* 0 = top, 1 = bottom */
 static volatile float scrollSpan = 1.0f;  /* visible fraction (1 = nothing to scroll) */
 
-/* real spectrum: one 0..1 height per frequency band (fixed x positions, no scrolling),
+/* spectrum profile: one 0..1 height per band (fixed x positions, no scrolling),
    uploaded as a NBANDS x 1 texture */
 #define NBANDS 40
 static float spec[NBANDS];
-static float pendingSpec[NBANDS];
-static volatile int pendingSpecNew = 0;
 static unsigned char sigBytes[NBANDS];
 static GLuint sigTex = 0;
 static volatile float pendingLevel = 0.0f;
@@ -364,7 +366,7 @@ Java_com_mongoia_app_GLRenderer_nativeResize(JNIEnv *env, jobject thiz, jint w, 
     makeTargets(viewW, viewH);
 }
 
-/* loudness (microphone level): drives the thickness/glow and a synthetic spectrum */
+/* loudness (microphone or the assistant's voice): drives the thickness/glow and the spectrum */
 JNIEXPORT void JNICALL
 Java_com_mongoia_app_GLRenderer_nativeSetRecording(JNIEnv *env, jobject thiz, jfloat lv) {
     (void)env; (void)thiz;
@@ -374,27 +376,6 @@ Java_com_mongoia_app_GLRenderer_nativeSetRecording(JNIEnv *env, jobject thiz, jf
     pendingLevel = lv;
     pendingNew = 1;
     level = lv;
-    pthread_mutex_unlock(&audioLock);
-}
-
-/* real spectrum from the FFT of the audio being played (AudioScope) */
-JNIEXPORT void JNICALL
-Java_com_mongoia_app_GLRenderer_nativeSetSpectrum(JNIEnv *env, jobject thiz, jfloatArray bands) {
-    (void)thiz;
-    if (bands == NULL) return;
-    jsize n = (*env)->GetArrayLength(env, bands);
-    if (n <= 0) return;
-    jfloat tmp[NBANDS];
-    jsize m = n < NBANDS ? n : NBANDS;
-    (*env)->GetFloatArrayRegion(env, bands, 0, m, tmp);
-    pthread_mutex_lock(&audioLock);
-    for (jsize i = 0; i < NBANDS; i++) {
-        float v = i < m ? tmp[i] : 0.0f;
-        if (v < 0.0f) v = 0.0f;
-        if (v > 1.0f) v = 1.0f;
-        pendingSpec[i] = v;
-    }
-    pendingSpecNew = 1;
     pthread_mutex_unlock(&audioLock);
 }
 
@@ -470,15 +451,11 @@ Java_com_mongoia_app_GLRenderer_nativeDraw(JNIEnv *env, jobject thiz) {
     timeS += dt;
 
     /* consistent snapshot of what the audio threads wrote */
-    float inSpec[NBANDS];
     float inLevel;
-    int haveSpec, haveNew;
+    int haveNew;
     pthread_mutex_lock(&audioLock);
-    memcpy(inSpec, pendingSpec, sizeof(inSpec));
     inLevel = pendingLevel;
-    haveSpec = pendingSpecNew;
     haveNew = pendingNew;
-    pendingSpecNew = 0;
     pendingNew = 0;
     float inMic = level;
     pthread_mutex_unlock(&audioLock);
@@ -488,21 +465,15 @@ Java_com_mongoia_app_GLRenderer_nativeDraw(JNIEnv *env, jobject thiz) {
     smoothThink += (thinking - smoothThink) * (thinking > smoothThink ? 0.07f : 0.05f);
     smoothListen += (listening - smoothListen) * (listening > smoothListen ? 0.25f : 0.08f);
 
-    /* spectrum: fast attack, slow release; the microphone only gives a level, so a
-       synthetic (but fixed in x) spectrum is built from it, while the output audio
-       brings the real FFT bands */
+    /* spectrum: fast attack, slow release; neither the microphone nor the played audio
+       gives per-band heights, only a level, so the profile is built from it (fixed in x:
+       tallest in the centre, where the voice range sits) */
     for (int i = 0; i < NBANDS; i++) spec[i] *= 0.88f;
-    if (haveSpec) {
-        for (int i = 0; i < NBANDS; i++) {
-            if (inSpec[i] > spec[i]) spec[i] = inSpec[i];
-        }
-    } else if (haveNew || speakingActive) {
+    if (haveNew || speakingActive) {
         float lv = haveNew ? inLevel : 0.0f;
         if (lv > 0.0f) {
             for (int i = 0; i < NBANDS; i++) {
                 float x = (float)i / (float)(NBANDS - 1);
-                /* same layout as the real spectrum: tallest in the centre (voice range),
-                   low at the edges */
                 float dxc = (x - 0.5f) / 0.30f;
                 float shape = expf(-dxc * dxc);
                 float wob = 0.75f + 0.25f * sinf(x * 22.0f + timeS * 5.0f)

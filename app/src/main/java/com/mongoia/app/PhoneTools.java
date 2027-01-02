@@ -33,8 +33,10 @@ import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
+import java.net.InetAddress;
 import java.net.URL;
 import java.text.Normalizer;
 import java.util.ArrayDeque;
@@ -237,11 +239,11 @@ public final class PhoneTools {
 
         add(new Tool("analyze_image",
                 "Understand an image using DeepSeek's vision model (deepseek-flash): describe it or answer a question "
-                        + "about it. Provide the image as an http(s) URL, a local file path, or use the latest "
+                        + "about it. Provide the image as an https:// URL, a local file path, or use the latest "
                         + "screenshot / photo on the phone when no url or path is given.",
                 "imatge imagen image imatges fotos foto foto captura captura pantalla screenshot pantalla screen analitzar analizar analisa vision visio veure mirar descriure descriure imatge llegir texte text imatge ocr que hi ha",
                 """
-                {"type":"object","properties":{"prompt":{"type":"string","description":"Question or instruction about the image (e.g. 'What is in this image?' or 'Read the text on the screen')."},"url":{"type":"string","description":"http(s) URL of the image."},"path":{"type":"string","description":"Path of an image in shared storage (photos, screenshots) or in MongoIA's own storage, or a content:// URI."},"latest":{"type":"string","enum":["screenshot","photo","any"],"description":"Use the latest screenshot, photo or any image on the phone when no url/path is given."},"detail":{"type":"string","enum":["auto","low","high","original"],"description":"Image detail level (default auto)."}},"required":["prompt"]}
+                {"type":"object","properties":{"prompt":{"type":"string","description":"Question or instruction about the image (e.g. 'What is in this image?' or 'Read the text on the screen')."},"url":{"type":"string","description":"https:// URL of the image."},"path":{"type":"string","description":"Path of an image in shared storage (photos, screenshots) or in MongoIA's own storage, or a content:// URI."},"latest":{"type":"string","enum":["screenshot","photo","any"],"description":"Use the latest screenshot, photo or any image on the phone when no url/path is given. screenshot = the newest screen capture: the assistant's invocation screenshot or the screenshots folder, whichever is newer."},"detail":{"type":"string","enum":["auto","low","high","original"],"description":"Image detail level (default auto)."}},"required":["prompt"]}
                 """,
                 PhoneTools::analyzeImage));
 
@@ -262,7 +264,7 @@ public final class PhoneTools {
                 PhoneTools::getAccessibilityStatus));
 
         add(new Tool("accessibility_action",
-                "Perform a global phone action using the accessibility service: back, home, recents, notifications (open notification shade), quick_settings, lock_screen, screenshot, power_dialog, split_screen.",
+                "Perform a global phone action using the accessibility service: back, home, recents, notifications (open notification shade), quick_settings, lock_screen, screenshot, power_dialog, split_screen. screenshot waits for the file and returns its path: pass that path to analyze_image or show_image.",
                 "accessibilitat accesibilidad accessibility enrere atras back inici home recent recents notificacions notificaciones notifications panell quick settings configuracio rapida bloquejar lock screenshot captura pantalla split pantalla",
                 """
                 {"type":"object","properties":{"action":{"type":"string","enum":["back","home","recents","notifications","quick_settings","lock_screen","screenshot","power_dialog","split_screen"],"description":"Global action to perform."}},"required":["action"]}
@@ -361,9 +363,51 @@ public final class PhoneTools {
                         + "viewer. It does not analyse the image (use analyze_image for that).",
                 "mostrar ensenyar imatge imatges foto fotos captura pantalla screenshot mostrar imatge show display image picture photo veure",
                 """
-                {"type":"object","properties":{"url":{"type":"string","description":"http(s) URL of the image."},"path":{"type":"string","description":"Path of an image in shared storage (photos, screenshots) or in MongoIA's own storage, or a content:// URI."},"latest":{"type":"string","enum":["screenshot","photo","any"],"description":"Instead of url/path: the latest screenshot or photo on the phone."},"caption":{"type":"string","description":"Optional text shown under the image."}}}
+                {"type":"object","properties":{"url":{"type":"string","description":"https:// URL of the image."},"path":{"type":"string","description":"Path of an image in shared storage (photos, screenshots) or in MongoIA's own storage, or a content:// URI."},"latest":{"type":"string","enum":["screenshot","photo","any"],"description":"Instead of url/path: the latest screenshot or photo on the phone. screenshot = the newest screen capture: the assistant's invocation screenshot or the screenshots folder, whichever is newer."},"caption":{"type":"string","description":"Optional text shown under the image."}}}
                 """,
                 PhoneTools::showImage));
+
+        add(new Tool("write_file",
+                "Write a text file on the phone and return its path. A relative path (e.g. "
+                        + "'notes/todo.txt') is saved in the shared Download/MongoIA folder, visible in the "
+                        + "Files app and to other apps; an absolute path under /sdcard/Download/... or "
+                        + "/sdcard/Documents/... goes to that folder (on Android 10+ through MediaStore, "
+                        + "replacing a file with the same name); paths inside MongoIA's own folders are "
+                        + "written directly. The file is replaced unless append=true. Max 200000 characters.",
+                "escriure escriure arxiu arxius fitxer fitxers crear guardar desar salvar file write "
+                        + "save create text txt notes nota notes document document",
+                """
+                {"type":"object","properties":{"path":{"type":"string","description":"File path: relative to Download/MongoIA (e.g. 'notes/todo.txt') or absolute (e.g. '/sdcard/Download/foo.txt')."},"content":{"type":"string","description":"Text to write (UTF-8)."},"append":{"type":"boolean","description":"true appends to an existing file instead of replacing it."}},"required":["path","content"]}
+                """,
+                PhoneTools::writeFile));
+
+        add(new Tool("show_file",
+                "Show a file from the phone in the chat as an attachment (file icon + name); tapping it "
+                        + "opens the system dialog to choose which app opens it. Use it to offer a file "
+                        + "created with write_file or any readable file on the phone. Relative paths are "
+                        + "looked up in Download/MongoIA, absolute paths (/sdcard/... included) as given.",
+                "mostrar ensenyar arxiu arxius fitxer fitxers document documents adjunt adjuntar obrir "
+                        + "file files show open attach attachment download",
+                """
+                {"type":"object","properties":{"path":{"type":"string","description":"File path: relative to Download/MongoIA or absolute (e.g. '/sdcard/Download/foo.pdf')."}},"required":["path"]}
+                """,
+                PhoneTools::showFile));
+
+        add(new Tool("show_formula",
+                "Draw a maths formula in the chat, rendered on the phone (no internet, nothing leaves "
+                        + "the device). LaTeX subset: \\frac{a}{b}, \\sqrt{x} and \\sqrt[n]{x}, ^ and _ "
+                        + "super/subscripts, Greek letters (\\alpha, \\Omega...), common symbols (\\times, "
+                        + "\\leq, \\sum, \\int, \\infty, \\partial, arrows...), function names (\\sin, \\log), "
+                        + "\\text{...}, \\left ... \\right delimiters and matrix / pmatrix / bmatrix / "
+                        + "vmatrix / Bmatrix environments. Use it for complex formulas: the answer text "
+                        + "only supports plain Markdown, so LaTeX written there shows as raw text.",
+                "formula formule formulas formule equacio equació ecuación equation math latex matematicas "
+                        + "matematiques matematiques dibuixar mostrar render equation frac arrel sqrt integral "
+                        + "sumatoria suma fraccio",
+                """
+                {"type":"object","properties":{"latex":{"type":"string","description":"The formula in the supported LaTeX subset."}},"required":["latex"]}
+                """,
+                PhoneTools::showFormula));
 
         add(new Tool("list_sessions",
                 "List the previous chat sessions kept on the phone: id, title (taken from the user's first "
@@ -400,6 +444,48 @@ public final class PhoneTools {
                 {"type":"object","properties":{"query":{"type":"string","description":"Words to look for (case and accents are ignored)."},"limit":{"type":"integer","description":"Maximum number of sessions to return (default 5)."}},"required":["query"]}
                 """,
                 PhoneTools::searchSessions));
+
+        add(new Tool("set_todo_list",
+                "Create the pending task list shown to the user in a panel just above the chat text box. "
+                        + "Each task appears with a checkbox; use update_todo_list to mark tasks done or "
+                        + "pending, add or remove tasks, or clear the list. Use it to show the steps of a "
+                        + "multi-step job and keep the user informed of the progress. An empty array "
+                        + "removes the list.",
+                "tasques tareas todo to-do tasks llista lista list pendents pendientes pending crear crear "
+                        + "mostrar plan pla passos pasos checklist afers quefer",
+                """
+                {"type":"object","properties":{"tasks":{"type":"array","items":{"type":"string"},"description":"The tasks, in order (replaces any previous list)."}},"required":["tasks"]}
+                """,
+                PhoneTools::setTodoList));
+
+        add(new Tool("update_todo_list",
+                "Modify the pending task list shown to the user above the chat text box: mark tasks "
+                        + "completed (done) or pending again (undone), remove tasks, add new tasks at the end, "
+                        + "or delete the whole list (clear). Task indexes are 1-based and refer to the list "
+                        + "as it was before this call (the numbering returned by the last set_todo_list / "
+                        + "update_todo_list). Returns the resulting list.",
+                "tasques tareas todo tasks llista lista pendents marcar completar completada feta fet "
+                        + "desmarcar pendent afegir treure esborrar eliminar llista sencera buidar clear "
+                        + "remove add done undone complete uncheck status progress actualitzar update modify",
+                """
+                {"type":"object","properties":{"done":{"type":"array","items":{"type":"integer"},"description":"1-based indexes of tasks to mark completed."},"undone":{"type":"array","items":{"type":"integer"},"description":"1-based indexes of tasks to mark pending again."},"remove":{"type":"array","items":{"type":"integer"},"description":"1-based indexes of tasks to remove from the list."},"add":{"type":"array","items":{"type":"string"},"description":"New tasks to add at the end of the list."},"clear":{"type":"boolean","description":"true deletes the whole list (done/undone/remove are ignored; combine with add to start a new list)."}}}
+                """,
+                PhoneTools::updateTodoList));
+
+        add(new Tool("ask_user",
+                "Ask the user a question and let them answer by tapping: the dialog shows the question "
+                        + "and one element per option — buttons when a single option can be chosen (one tap "
+                        + "answers), checkboxes plus a confirm button when multiple=true. Without options "
+                        + "the user types a free answer. Use it to clarify something, confirm a risky action "
+                        + "or let the user pick between alternatives instead of guessing. Blocks until the "
+                        + "user answers or cancels; the result is the answer or that the user did not answer.",
+                "preguntar pregunta usuari usuaria opcions triar escollir questionari enquesta aclarir "
+                        + "confirmar dialog dialeg botons caselles radial ask user question options choices "
+                        + "choose pick confirm clarify survey prompt dialog buttons checkbox radio",
+                """
+                {"type":"object","properties":{"question":{"type":"string","description":"The question, short and clear, in the user's language."},"options":{"type":"array","items":{"type":"string"},"description":"Answer options: buttons for a single choice, checkboxes when multiple=true. Omit for a free-text answer."},"multiple":{"type":"boolean","description":"true: several options can be selected (checkboxes); false (default): only one (buttons)."}},"required":["question"]}
+                """,
+                PhoneTools::askUser));
     }
 
     private static void add(Tool t) {
@@ -505,7 +591,12 @@ public final class PhoneTools {
                 + "clear notifications. You can also check which control options are enabled or disabled "
                 + "(accessibility, notification access) and how to enable them, consult the previous chat "
                 + "sessions kept on the phone (list them, search text in them, read/resume one or delete one), and show "
-                + "images to the user in the chat (show_image: URL, file or latest screenshot/photo), and search the "
+                + "images to the user in the chat (show_image: URL, file or latest screenshot/photo), write text "
+                + "files on the phone (write_file) and offer them in the chat (show_file: icon + name; tapping it "
+                + "opens the system app chooser), draw maths "
+                + "formulas in the chat (show_formula: LaTeX subset, rendered on the phone), and ask the user "
+                + "a question with tappable options (ask_user), keep a pending task list shown above the chat box "
+                + "(set_todo_list, update_todo_list), and search the "
                 + "web or fetch a web page (web_search, web_fetch). "
                 + "Call this tool first with a short "
                 + "query describing the action; the matching tools are returned and become available for you to "
@@ -540,6 +631,8 @@ public final class PhoneTools {
                 + "settings (wifi, bluetooth...), media, camera, device status, "
                 + "accessibility (global actions, inspect screen, tap by text, type text), notifications, "
                 + "previous chat sessions (list, read/resume, search and delete), images (show to the user, analyze), "
+                + "files (write_file, show_file in the chat), maths formulas drawn in the chat (show_formula), "
+                + "asking the user a question with answer options (ask_user), the pending task list (set_todo_list, update_todo_list), "
                 + "web search and page fetching (web_search, web_fetch), and sending MongoIA itself to the "
                 + "background (app_background)";
     }
@@ -638,7 +731,7 @@ public final class PhoneTools {
         return false;
     }
 
-    private static String norm(String s) {
+    static String norm(String s) {
         if (s == null) return "";
         String n = Normalizer.normalize(s, Normalizer.Form.NFD)
                 .replaceAll("\\p{InCombiningDiacriticalMarks}+", "");
@@ -655,6 +748,36 @@ public final class PhoneTools {
         } catch (Exception e) {
             return "Error: could not open (" + e.getClass().getSimpleName() + ")";
         }
+    }
+
+    /* MIUI ships two clock apps (its own com.android.deskclock and Google's), so SET_TIMER and
+       SET_ALARM have two handlers and no default one: Android answers with its chooser, which on
+       MIUI comes up empty and the timer is never set. Pick a handler ourselves instead. */
+    static Intent clockIntent(Context ctx, Intent intent) {
+        PackageManager pm = ctx.getPackageManager();
+        ResolveInfo def = pm.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY);
+        if (def != null && def.activityInfo != null && !isChooser(def.activityInfo)) {
+            return intent.setComponent(new android.content.ComponentName(
+                    def.activityInfo.packageName, def.activityInfo.name));
+        }
+        List<ResolveInfo> apps = pm.queryIntentActivities(intent, 0);
+        if (apps.isEmpty()) return intent;
+        ResolveInfo pick = apps.get(0);
+        for (ResolveInfo ri : apps) {
+            if (SYSTEM_CLOCK.equals(ri.activityInfo.packageName)) {
+                pick = ri;
+                break;
+            }
+        }
+        return intent.setComponent(new android.content.ComponentName(
+                pick.activityInfo.packageName, pick.activityInfo.name));
+    }
+
+    static final String SYSTEM_CLOCK = "com.android.deskclock";
+
+    private static boolean isChooser(android.content.pm.ActivityInfo ai) {
+        return ai.name != null
+                && (ai.name.contains("ResolverActivity") || ai.name.contains("ChooserActivity"));
     }
 
     private static String openApp(Context ctx, JSONObject args) {
@@ -741,7 +864,7 @@ public final class PhoneTools {
         return start(ctx, launch, ok);
     }
 
-    private static int commonPrefix(String a, String b) {
+    static int commonPrefix(String a, String b) {
         int n = Math.min(a.length(), b.length());
         int i = 0;
         while (i < n && a.charAt(i) == b.charAt(i)) i++;
@@ -787,7 +910,7 @@ public final class PhoneTools {
     }
 
     /* similarity 0..100 between the name the user said and an app label/package */
-    private static int appNameScore(String label, String pkg, String q) {
+    static int appNameScore(String label, String pkg, String q) {
         if (q.isEmpty()) return 0;
         if (label.equals(q) || pkg.equals(q)) return 100;
         String tail = pkg;
@@ -801,7 +924,7 @@ public final class PhoneTools {
         return best;
     }
 
-    private static int nameSimilarity(String name, String q) {
+    static int nameSimilarity(String name, String q) {
         if (name.isEmpty() || q.isEmpty()) return 0;
         if (name.equals(q)) return 100;
         if (name.startsWith(q)) return 90;
@@ -815,7 +938,7 @@ public final class PhoneTools {
 
     /* Damerau-Levenshtein (optimal string alignment): insertions, deletions, substitutions and
        transpositions count as one edit each */
-    private static int editDistance(String a, String b) {
+    static int editDistance(String a, String b) {
         int n = a.length(), m = b.length();
         if (n == 0) return m;
         if (m == 0) return n;
@@ -957,7 +1080,7 @@ public final class PhoneTools {
                 .putExtra(AlarmClock.EXTRA_SKIP_UI, true);
         String label = args.optString("label", "");
         if (!label.isEmpty()) i.putExtra(AlarmClock.EXTRA_MESSAGE, label);
-        return start(ctx, i, "Timer started: " + seconds + " seconds");
+        return start(ctx, clockIntent(ctx, i), "Timer started: " + seconds + " seconds");
     }
 
     private static String setAlarm(Context ctx, JSONObject args) {
@@ -972,7 +1095,8 @@ public final class PhoneTools {
                 .putExtra(AlarmClock.EXTRA_SKIP_UI, true);
         String label = args.optString("label", "");
         if (!label.isEmpty()) i.putExtra(AlarmClock.EXTRA_MESSAGE, label);
-        return start(ctx, i, String.format(Locale.US, "Alarm set for %02d:%02d", hour, minutes));
+        return start(ctx, clockIntent(ctx, i),
+                String.format(Locale.US, "Alarm set for %02d:%02d", hour, minutes));
     }
 
     private static String setVolume(Context ctx, JSONObject args) {
@@ -1152,14 +1276,34 @@ public final class PhoneTools {
                 + "You can open the screen with open_settings(page=\"accessibility\") so the user can enable it.";
     }
 
+    private static final long A11Y_WAIT_STEP_MS = 150;
+    private static final int A11Y_WAIT_TRIES = 10;         /* 1.5 s in total */
+    /* after a failed wait the tools do not wait again for a while: when the option is enabled
+       but the service is dead (left crashed after reinstalling the APK) every tool call would
+       otherwise block the single chat thread for 1.5 s */
+    private static final long A11Y_WAIT_COOLDOWN_MS = 60_000;
+    private static volatile long a11yWaitFailedAt;
+
     /* The service instance may take a moment to connect after the option is enabled */
     private static MongoAccessibilityService accessibilityService() {
-        for (int i = 0; i < 10; i++) {
+        for (int i = 0; i < A11Y_WAIT_TRIES; i++) {
             MongoAccessibilityService svc = MongoAccessibilityService.get();
-            if (svc != null) return svc;
-            try { Thread.sleep(150); } catch (InterruptedException e) { break; }
+            if (svc != null) {
+                a11yWaitFailedAt = 0;
+                return svc;
+            }
+            if (i == 0 && a11yWaitFailedAt != 0
+                    && android.os.SystemClock.elapsedRealtime() - a11yWaitFailedAt
+                            < A11Y_WAIT_COOLDOWN_MS) {
+                /* it was not connected a moment ago */
+                return null;
+            }
+            try { Thread.sleep(A11Y_WAIT_STEP_MS); } catch (InterruptedException e) { break; }
         }
-        return MongoAccessibilityService.get();
+        MongoAccessibilityService svc = MongoAccessibilityService.get();
+        if (svc == null) a11yWaitFailedAt = android.os.SystemClock.elapsedRealtime();
+        else a11yWaitFailedAt = 0;
+        return svc;
     }
 
     private static String accessibilityNotConnectedMessage() {
@@ -1227,8 +1371,22 @@ public final class PhoneTools {
         }
         /* our own back must not be taken for the user's "new conversation" gesture */
         if (code == AccessibilityService.GLOBAL_ACTION_BACK) MongoAccessibilityService.noteSelfBack();
+        long started = System.currentTimeMillis();
         boolean ok = svc.performGlobalAction(code);
-        return ok ? "Action done: " + action : "Could not perform the action: " + action;
+        if (!ok) return "Could not perform the action: " + action;
+        if (code == AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT) {
+            /* the system writes the file after the action: wait for it and give its path, so
+               the next analyze_image / show_image uses this screenshot and not an older one */
+            LocalImage shot = waitForNewScreenshot(ctx, started);
+            if (shot != null) {
+                String where = "file".equals(shot.uri.getScheme()) ? shot.uri.getPath() : shot.uri.toString();
+                return "Action done: screenshot, saved as " + shot.name + " (" + where
+                        + "). Use this exact path with analyze_image or show_image.";
+            }
+            return "Action done: screenshot (the file is not visible yet; wait a moment and use "
+                    + "latest=screenshot).";
+        }
+        return "Action done: " + action;
     }
 
     private static String inspectScreen(Context ctx, JSONObject args) {
@@ -1525,6 +1683,10 @@ public final class PhoneTools {
             "search", "cercar", "buscar", "rechercher", "cerca", "procurar", "suchen",
             "go", "done", "ok", "anar", "ir"
     };
+    /* Keys that open the emoji page of the keyboard */
+    private static final String[] EMOJI_PAGE_LABELS = {
+            "emoji", "emojis", "smileys", "emoticons", "😀", "😊", "☺"
+    };
 
     /*
      * Presses Enter (or Search) on the current screen. There is no public accessibility API that
@@ -1539,7 +1701,10 @@ public final class PhoneTools {
         /* right after opening an app the keyboard may still be animating in, so the keyboard key
            is looked for a few times before giving up */
         for (int attempt = 0; attempt < 3; attempt++) {
-            if (tapImeKey(svc, key)) return true;
+            int pressed = tapImeKey(svc, key);
+            /* KEY_POSITION (the blind tap) is not retried: a second blind tap could hit a
+               different key */
+            if (pressed != KEY_NONE) return true;
             if (attempt == 0) {
                 AccessibilityNodeInfo focus = root == null ? null
                         : root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
@@ -1658,28 +1823,40 @@ public final class PhoneTools {
 
     /*
      * Types the text by tapping the keys of the soft keyboard, one by one: it is the only way
-     * into views that accept ACTION_SET_TEXT and stay empty (terminals).
+     * into views that accept ACTION_SET_TEXT and stay empty (terminals). The text is walked by
+     * code points, so an emoji (a surrogate pair) is looked up as a single key instead of being
+     * split into two broken halves.
      */
     private static boolean typeViaKeyboard(MongoAccessibilityService svc, String text) {
-        for (int i = 0; i < text.length(); i++) {
-            char c = text.charAt(i);
-            if (c == '\n') {
-                if (!tapImeKey(svc, "enter")) return false;
+        for (int i = 0; i < text.length(); ) {
+            int cp = text.codePointAt(i);
+            i += Character.charCount(cp);
+            if (cp == '\n') {
+                if (tapImeKey(svc, "enter") == KEY_NONE) return false;
                 continue;
             }
-            if (c == ' ') {
+            if (cp == ' ') {
                 if (!tapImeKeyByLabel(svc, "space")) return false;
                 continue;
             }
-            boolean upper = Character.isUpperCase(c);
-            String label = String.valueOf(Character.toLowerCase(c));
+            boolean upper = Character.isUpperCase(cp);
+            String label = new String(Character.toChars(Character.toLowerCase(cp)));
             if (upper && !tapImeKeyByLabel(svc, "shift")) return false;
             if (tapImeKeyByLabel(svc, label)) continue;
             /* digits and symbols are on the second page of the keyboard */
-            if (!tapImeKeyByLabel(svc, "?123") && !tapImeKeyByLabel(svc, "sym")) return false;
-            if (upper && !tapImeKeyByLabel(svc, "shift")) return false;
-            if (!tapImeKeyByLabel(svc, label)) return false;
-            tapImeKeyByLabel(svc, "abc");
+            if (tapImeKeyByLabel(svc, "?123") || tapImeKeyByLabel(svc, "sym")) {
+                boolean ok = (!upper || tapImeKeyByLabel(svc, "shift"))
+                        && tapImeKeyByLabel(svc, label);
+                tapImeKeyByLabel(svc, "abc");
+                if (ok) continue;
+            }
+            /* emoji have their own page: open it and look for the glyph as a key label */
+            if (tapImeKeyByLabel(svc, EMOJI_PAGE_LABELS)) {
+                boolean ok = tapImeKeyByLabel(svc, label);
+                tapImeKeyByLabel(svc, "abc");
+                if (ok) continue;
+            }
+            return false;
         }
         return true;
     }
@@ -1731,33 +1908,43 @@ public final class PhoneTools {
         return sb.length() + ":" + sb.toString().hashCode();
     }
 
-    private static boolean tapImeKey(MongoAccessibilityService svc, String key) {
+    /* no key pressed / pressed through a node / pressed blindly by position */
+    private static final int KEY_NONE = 0;
+    private static final int KEY_NODE = 1;
+    private static final int KEY_POSITION = 2;
+    /* a real keyboard is much taller than an IME suggestion strip or toolbar */
+    private static final float IME_MIN_HEIGHT_FRACTION = 0.2f;
+
+    private static int tapImeKey(MongoAccessibilityService svc, String key) {
         String[] labels = "search".equals(key) ? SEARCH_KEY_LABELS : ENTER_KEY_LABELS;
         int screenW = svc.getResources().getDisplayMetrics().widthPixels;
+        int screenH = svc.getResources().getDisplayMetrics().heightPixels;
         List<AccessibilityWindowInfo> windows = imeWindows(svc);
         for (AccessibilityWindowInfo w : windows) {
             AccessibilityNodeInfo root = windowRoot(w);
             if (root == null) continue;
-            if (tapLabeledKey(svc, root, labels)) return true;
+            if (tapLabeledKey(svc, root, labels)) return KEY_NODE;
             Rect wb = new Rect();
             w.getBoundsInScreen(wb);
-            if (tapCornerKey(svc, root, wb)) return true;
+            if (tapCornerKey(svc, root, wb)) return KEY_NODE;
         }
-        /* some keyboards draw the keys without exposing nodes at all: a full width keyboard
-           has the Enter/Search key in the right end of its bottom row */
+        /* Some keyboards draw the keys without exposing nodes at all: a full width keyboard has
+           the Enter/Search key in the right end of its bottom row. Only a window that is full
+           width AND tall enough to be a keyboard is tapped (a thin IME window is a suggestion
+           strip or a toolbar: tapping it by position would press a random control). */
         for (AccessibilityWindowInfo w : windows) {
             Rect wb = new Rect();
             w.getBoundsInScreen(wb);
-            if (wb.width() > screenW * 0.9f && wb.height() > 0) {
+            if (wb.width() > screenW * 0.9f && wb.height() >= screenH * IME_MIN_HEIGHT_FRACTION) {
                 int x = wb.left + Math.round(wb.width() * 0.90f);
                 int y = wb.top + Math.round(wb.height() * 0.90f);
                 if (Diag.on()) {
                     Diag.d("keyboard '" + key + "' key tapped by position: " + x + "," + y);
                 }
-                if (tapGesture(svc, x, y)) return true;
+                if (tapGesture(svc, x, y)) return KEY_POSITION;
             }
         }
-        return false;
+        return KEY_NONE;
     }
 
     /*
@@ -1842,6 +2029,8 @@ public final class PhoneTools {
                 int code = "back".equals(key) ? AccessibilityService.GLOBAL_ACTION_BACK
                         : "home".equals(key) ? AccessibilityService.GLOBAL_ACTION_HOME
                         : AccessibilityService.GLOBAL_ACTION_RECENTS;
+                /* our own back must not be taken for the user's "new conversation" gesture */
+                if (code == AccessibilityService.GLOBAL_ACTION_BACK) MongoAccessibilityService.noteSelfBack();
                 return svc.performGlobalAction(code) ? "Done: " + key : "Could not press " + key;
             }
             AccessibilityNodeInfo root = svc.getRootInActiveWindow();
@@ -1858,9 +2047,11 @@ public final class PhoneTools {
                     CharSequence cur = focus.getText();
                     String s = cur != null ? cur.toString() : "";
                     if (!s.isEmpty()) {
+                        /* one code point, not one char: an emoji is a surrogate pair */
+                        int cut = s.offsetByCodePoints(s.length(), -1);
                         Bundle b = new Bundle();
                         b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
-                                s.substring(0, s.length() - 1));
+                                s.substring(0, cut));
                         if (focus.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b)) {
                             return "Deleted the last character";
                         }
@@ -2009,7 +2200,11 @@ public final class PhoneTools {
         boolean wasActive = Sessions.isActive(s.id);
         boolean ok = Sessions.delete(ctx, s.id);
         if (!ok) return "Error: could not delete the session " + s.id + ".";
-        if (wasActive) MainActivity.selfClearLog();
+        if (wasActive) {
+            MainActivity.selfClearLog();
+            /* a new session has just begun: its task list is empty */
+            syncTodoList();
+        }
         return "Session " + s.id + " \"" + title + "\" deleted (first " + Sessions.date(s.created)
                 + ", " + Sessions.turns(s) + " turns)"
                 + (wasActive ? ". The chat on screen was cleared and the next message starts a "
@@ -2073,9 +2268,626 @@ public final class PhoneTools {
         }
     }
 
+    /* ------------------------------ fitxers: write_file / show_file ------------------------------ */
+
+    private static final int MAX_WRITE_CHARS = 200_000;
+    private static final int MAX_SHARE_BYTES = 16 * 1024 * 1024;
+    private static final String SHARED_FOLDER = "MongoIA";
+
+    /** Shows a file card in the chat (show_file): icon + name; tapping opens the app chooser. */
+    public interface FileShareListener {
+        void onFile(String name, String mime, String uri);
+    }
+
+    private static volatile FileShareListener fileShareListener;
+
+    public static void setFileShareListener(FileShareListener listener) {
+        fileShareListener = listener;
+    }
+
+    private static String externalRoot() {
+        try {
+            String r = android.os.Environment.getExternalStorageDirectory().getAbsolutePath();
+            if (r != null && !r.isEmpty()) return r;
+        } catch (Throwable ignored) {}
+        return "/storage/emulated/0";
+    }
+
+    /**
+     * Path of write_file / show_file: a relative path (or one starting with '~') goes to
+     * Download/MongoIA; '/sdcard/...' is rewritten to the primary external storage. A relative
+     * path cannot climb out of the folder with '..'.
+     */
+    static String filePathFor(String path, String externalRoot) {
+        String p = path == null ? "" : path.trim();
+        boolean relative;
+        if (p.startsWith("~/")) {
+            relative = true;
+            p = p.substring(2);
+        } else {
+            relative = !p.startsWith("/");
+        }
+        if (relative) {
+            for (String part : p.split("/")) {
+                if (part.equals("..")) throw new IllegalArgumentException("invalid path: " + path);
+            }
+            p = externalRoot + "/Download/" + SHARED_FOLDER + "/" + p;
+        } else if (p.startsWith("/sdcard/")) {
+            p = externalRoot + p.substring("/sdcard".length());
+        }
+        return p;
+    }
+
+    private static File resolveFile(Context ctx, String path) {
+        return new File(filePathFor(path, externalRoot()));
+    }
+
+    private static boolean inAppDir(Context ctx, File f) {
+        try {
+            String p = f.getCanonicalPath();
+            for (File base : new File[]{ctx.getFilesDir(), ctx.getCacheDir(),
+                    ctx.getExternalFilesDir(null), ctx.getExternalCacheDir()}) {
+                if (base != null && p.startsWith(base.getCanonicalPath() + "/")) return true;
+            }
+        } catch (Exception ignored) {}
+        return false;
+    }
+
+    /* "Download/MongoIA/" for a file in the shared storage, or null when it is not in the
+       part of the shared storage this app can write through MediaStore */
+    private static String sharedRelativeDir(File f) {
+        try {
+            String ext = android.os.Environment.getExternalStorageDirectory().getCanonicalPath();
+            String p = f.getCanonicalPath();
+            if (!p.startsWith(ext + "/")) return null;
+            String rel = p.substring(ext.length() + 1);
+            int slash = rel.lastIndexOf('/');
+            if (slash <= 0) return null;
+            return rel.substring(0, slash + 1);   /* ends with '/' */
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static String displayPath(String relDir, String name) {
+        return externalRoot() + "/" + relDir + name;
+    }
+
+    private static String writeFile(Context ctx, JSONObject args) {
+        String path = args.optString("path", "").trim();
+        String content = args.optString("content", "");
+        boolean append = args.optBoolean("append", false);
+        if (path.isEmpty()) return "Error: the path is required.";
+        if (content.length() > MAX_WRITE_CHARS) {
+            return "Error: the content is too long (max " + MAX_WRITE_CHARS + " characters).";
+        }
+        File target;
+        try {
+            target = resolveFile(ctx, path);
+        } catch (IllegalArgumentException e) {
+            return "Error: invalid path: " + path;
+        }
+        if (target.isDirectory()) return "Error: the path is a directory: " + target;
+
+        /* shared storage on Android 10+: non-media files are written through MediaStore */
+        if (android.os.Build.VERSION.SDK_INT >= 29 && !inAppDir(ctx, target)) {
+            String relDir = sharedRelativeDir(target);
+            if (relDir != null) return writeViaMediaStore(ctx, target, relDir, content, append);
+        }
+        try {
+            File parent = target.getParentFile();
+            if (parent != null && !parent.exists() && !parent.mkdirs() && !parent.isDirectory()) {
+                return "Error: could not create the folder " + parent;
+            }
+            boolean existed = target.exists();
+            try (java.io.FileOutputStream fos = new java.io.FileOutputStream(target, append)) {
+                fos.write(content.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            return (existed ? (append ? "Appended " : "Wrote ") : "Created ")
+                    + target.getAbsolutePath() + " (" + target.length() + " bytes)";
+        } catch (Exception e) {
+            return "Error: cannot write " + target.getAbsolutePath() + " on this Android ("
+                    + e.getClass().getSimpleName() + "). Use a relative path (Download/" + SHARED_FOLDER
+                    + "/...) or a path under Download/ or Documents/.";
+        }
+    }
+
+    @android.annotation.TargetApi(29)
+    private static String writeViaMediaStore(Context ctx, File target, String relDir,
+                                             String content, boolean append) {
+        String name = target.getName();
+        String lower = relDir.toLowerCase(java.util.Locale.ROOT);
+        Uri collection;
+        if (lower.startsWith("download/")) {
+            collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI;
+        } else if (lower.startsWith("documents/")) {
+            collection = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+        } else {
+            return "Error: on this Android only Download/ and Documents/ can be written directly; "
+                    + "use a relative path (Download/" + SHARED_FOLDER + "/...) instead.";
+        }
+        try {
+            android.content.ContentResolver cr = ctx.getContentResolver();
+            byte[] bytes = content.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            Uri existing = findDocument(cr, collection, name, relDir);
+            if (existing != null) {
+                if (append) {
+                    byte[] old = readDocument(cr, existing);
+                    if (old != null) {
+                        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+                        out.write(old);
+                        out.write(bytes);
+                        bytes = out.toByteArray();
+                    }
+                }
+                try (java.io.OutputStream os = cr.openOutputStream(existing, "wt")) {
+                    if (os == null) return "Error: could not open " + name + " for writing.";
+                    os.write(bytes);
+                }
+                return (append ? "Appended " : "Wrote ") + displayPath(relDir, name)
+                        + " (" + bytes.length + " bytes)";
+            }
+            android.content.ContentValues cv = new android.content.ContentValues();
+            cv.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+            cv.put(MediaStore.MediaColumns.MIME_TYPE, SharedFileProvider.mimeOf(name));
+            cv.put(MediaStore.MediaColumns.RELATIVE_PATH, relDir);
+            cv.put(MediaStore.MediaColumns.IS_PENDING, 1);
+            Uri uri = cr.insert(collection, cv);
+            if (uri == null) return "Error: could not create " + displayPath(relDir, name) + ".";
+            try (java.io.OutputStream os = cr.openOutputStream(uri)) {
+                if (os == null) return "Error: could not open " + name + " for writing.";
+                os.write(bytes);
+            }
+            cv.clear();
+            cv.put(MediaStore.MediaColumns.IS_PENDING, 0);
+            cr.update(uri, cv, null, null);
+            String realName = documentName(cr, uri, name);
+            return "Created " + displayPath(relDir, realName) + " (" + bytes.length + " bytes)";
+        } catch (Exception e) {
+            return "Error: cannot write " + displayPath(relDir, name) + " ("
+                    + e.getClass().getSimpleName() + ": " + e.getMessage() + ")";
+        }
+    }
+
+    /* a file the app owns in the shared storage, by name and folder ("Download/MongoIA/") */
+    @android.annotation.TargetApi(29)
+    private static Uri findDocument(android.content.ContentResolver cr, Uri collection,
+                                    String name, String relDir) {
+        try (android.database.Cursor c = cr.query(collection, new String[]{MediaStore.MediaColumns._ID},
+                MediaStore.MediaColumns.DISPLAY_NAME + "=? AND " + MediaStore.MediaColumns.RELATIVE_PATH + "=?",
+                new String[]{name, relDir}, null)) {
+            if (c != null && c.moveToFirst()) {
+                return android.content.ContentUris.withAppendedId(collection, c.getLong(0));
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+
+    @android.annotation.TargetApi(29)
+    private static String documentName(android.content.ContentResolver cr, Uri uri, String fallback) {
+        try (android.database.Cursor c = cr.query(uri, new String[]{MediaStore.MediaColumns.DISPLAY_NAME},
+                null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                String n = c.getString(0);
+                if (n != null && !n.isEmpty()) return n;
+            }
+        } catch (Exception ignored) {}
+        return fallback;
+    }
+
+    private static byte[] readDocument(android.content.ContentResolver cr, Uri uri) {
+        try (InputStream in = cr.openInputStream(uri)) {
+            if (in == null) return null;
+            return readUpTo(in, MAX_SHARE_BYTES);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /* the bytes of a file offered with show_file: direct read when allowed, otherwise (Android
+       10+, files the app wrote through MediaStore) through a query by name and folder */
+    private static byte[] readSharedDocument(Context ctx, File target) {
+        if (android.os.Build.VERSION.SDK_INT < 29) return null;
+        String relDir = sharedRelativeDir(target);
+        if (relDir == null) return null;
+        android.content.ContentResolver cr = ctx.getContentResolver();
+        String lower = relDir.toLowerCase(java.util.Locale.ROOT);
+        Uri collection = lower.startsWith("documents/")
+                ? MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                : MediaStore.Downloads.EXTERNAL_CONTENT_URI;
+        Uri uri = findDocument(cr, collection, target.getName(), relDir);
+        return uri == null ? null : readDocument(cr, uri);
+    }
+
+    private static String showFile(Context ctx, JSONObject args) {
+        String path = args.optString("path", "").trim();
+        if (path.isEmpty()) return "Error: the path is required.";
+        File target;
+        try {
+            target = resolveFile(ctx, path);
+        } catch (IllegalArgumentException e) {
+            return "Error: invalid path: " + path;
+        }
+        FileShareListener listener = fileShareListener;
+        if (listener == null) return "Error: the chat is not available to show the file.";
+
+        byte[] data = null;
+        if (target.isFile()) {
+            if (target.length() > MAX_SHARE_BYTES) {
+                return "Error: the file is too large to offer (max 16 MiB).";
+            }
+            try (java.io.FileInputStream fis = new java.io.FileInputStream(target)) {
+                data = readUpTo(fis, MAX_SHARE_BYTES);
+            } catch (Exception ignored) {
+                data = null;   /* visible only through MediaStore on Android 10+ */
+            }
+        }
+        if (data == null) data = readSharedDocument(ctx, target);
+        if (data == null) {
+            return "Error: cannot read " + target.getAbsolutePath()
+                    + " (the file does not exist or this Android does not let MongoIA read it).";
+        }
+        try {
+            File dir = SharedFileProvider.dir(ctx);
+            File copy = uniqueFile(dir, target.getName());
+            try (java.io.FileOutputStream fos = new java.io.FileOutputStream(copy)) {
+                fos.write(data);
+            }
+            pruneSharedFiles(dir);
+            String name = target.getName();
+            String mime = SharedFileProvider.mimeOf(name);
+            Uri uri = SharedFileProvider.uriFor(copy);
+            listener.onFile(name, mime, uri.toString());
+            return "File shown in the chat: " + name + " (" + data.length + " bytes, " + mime
+                    + "). Tapping it opens the system app chooser.";
+        } catch (Exception e) {
+            return "Error: could not offer " + target.getName() + " in the chat ("
+                    + e.getClass().getSimpleName() + ")";
+        }
+    }
+
+    private static File uniqueFile(File dir, String name) {
+        String safe = name == null || name.trim().isEmpty()
+                ? "file" : name.trim().replace('/', '_').replace('\\', '_');
+        File f = new File(dir, safe);
+        if (!f.exists()) return f;
+        int dot = safe.lastIndexOf('.');
+        String base = dot > 0 ? safe.substring(0, dot) : safe;
+        String ext = dot > 0 ? safe.substring(dot) : "";
+        for (int i = 2; i < 1000; i++) {
+            f = new File(dir, base + " (" + i + ")" + ext);
+            if (!f.exists()) return f;
+        }
+        return new File(dir, System.currentTimeMillis() + "_" + safe);
+    }
+
+    private static void pruneSharedFiles(File dir) {
+        File[] files = dir.listFiles();
+        if (files == null || files.length <= 30) return;
+        java.util.Arrays.sort(files, java.util.Comparator.comparingLong(java.io.File::lastModified));
+        for (int i = 0; i < files.length - 30; i++) files[i].delete();
+    }
+
+    /* ------------------------------ show_formula ------------------------------ */
+
+    private static final int MAX_FORMULA_CHARS = 600;
+
+    /** Draws a formula in the chat (show_formula); returns an error message or null. */
+    public interface FormulaListener {
+        String showFormula(String latex);
+    }
+
+    private static volatile FormulaListener formulaListener;
+
+    public static void setFormulaListener(FormulaListener listener) {
+        formulaListener = listener;
+    }
+
+    private static String showFormula(Context ctx, JSONObject args) {
+        String latex = args.optString("latex", "").trim();
+        if (latex.isEmpty()) return "Error: the latex is required.";
+        if (latex.length() > MAX_FORMULA_CHARS) {
+            return "Error: the formula is too long (max " + MAX_FORMULA_CHARS + " characters).";
+        }
+        FormulaListener listener = formulaListener;
+        if (listener == null) return "Error: the chat is not available to show the formula.";
+        String error = listener.showFormula(latex);
+        return error == null ? "Formula drawn in the chat." : "Error: " + error;
+    }
+
+    /* ------------------------------ Llista de tasques ------------------------------ */
+
+    private static final int MAX_TODO_TASKS = 20;
+
+    private static final class TodoTask {
+        final String text;
+        boolean done;
+
+        TodoTask(String text, boolean done) {
+            this.text = text;
+            this.done = done;
+        }
+    }
+
+    /* The list belongs to the session in use (Sessions.Session.todo) and is saved inside its
+       session file: a new session starts with no tasks and a resumed session brings its own
+       back, so tasks never leak from one conversation to another. */
+    private static final Object TODO_LOCK = new Object();
+
+    /** Notifies the UI that the pending task list changed (set_todo_list / update_todo_list). */
+    public interface TodoListener {
+        void onTodoList(String[] tasks, boolean[] done);
+    }
+
+    private static volatile TodoListener todoListener;
+
+    public static void setTodoListener(TodoListener listener) {
+        todoListener = listener;
+    }
+
+    /** Pushes the task list of the session in use to the UI (start, Back, session switch). */
+    public static void syncTodoList() {
+        notifyTodos();
+    }
+
+    /* the tasks of a session, read from its JSON */
+    private static List<TodoTask> todoOf(Sessions.Session session) {
+        List<TodoTask> out = new ArrayList<>();
+        JSONArray arr = session == null ? null : session.todo;
+        if (arr == null) return out;
+        for (int i = 0; i < arr.length() && out.size() < MAX_TODO_TASKS; i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            String text = o.optString("text", "").trim();
+            if (!text.isEmpty()) out.add(new TodoTask(text, o.optBoolean("done", false)));
+        }
+        return out;
+    }
+
+    private static void storeTodo(Sessions.Session session, List<TodoTask> list) {
+        JSONArray arr = new JSONArray();
+        for (TodoTask t : list) {
+            try {
+                JSONObject o = new JSONObject();
+                o.put("text", t.text);
+                o.put("done", t.done);
+                arr.put(o);
+            } catch (Exception ignored) {}
+        }
+        session.todo = arr;
+    }
+
+    private static void todoChanged(Context ctx) {
+        Sessions.saveActive(ctx);
+        notifyTodos();
+    }
+
+    private static void notifyTodos() {
+        TodoListener listener = todoListener;
+        if (listener == null) return;
+        Sessions.Session session = Sessions.active();
+        String[] tasks;
+        boolean[] done;
+        synchronized (TODO_LOCK) {
+            List<TodoTask> list = todoOf(session);
+            tasks = new String[list.size()];
+            done = new boolean[list.size()];
+            for (int i = 0; i < list.size(); i++) {
+                tasks[i] = list.get(i).text;
+                done[i] = list.get(i).done;
+            }
+        }
+        listener.onTodoList(tasks, done);
+    }
+
+    private static String setTodoList(Context ctx, JSONObject args) {
+        JSONArray arr = args.optJSONArray("tasks");
+        List<String> texts = new ArrayList<>();
+        if (arr != null) {
+            for (int i = 0; i < arr.length(); i++) {
+                String t = arr.optString(i, "").trim();
+                if (!t.isEmpty() && !texts.contains(t)) texts.add(t);
+            }
+        }
+        if (texts.size() > MAX_TODO_TASKS) {
+            return "Error: the task list cannot hold more than " + MAX_TODO_TASKS + " tasks.";
+        }
+        Sessions.Session session = Sessions.active();
+        synchronized (TODO_LOCK) {
+            List<TodoTask> list = new ArrayList<>();
+            for (String t : texts) list.add(new TodoTask(t, false));
+            storeTodo(session, list);
+        }
+        todoChanged(ctx);
+        return todoTextNow();
+    }
+
+    private static String updateTodoList(Context ctx, JSONObject args) {
+        boolean clear = args.optBoolean("clear", false);
+        JSONArray addArr = args.optJSONArray("add");
+        JSONArray doneArr = args.optJSONArray("done");
+        JSONArray undoneArr = args.optJSONArray("undone");
+        JSONArray removeArr = args.optJSONArray("remove");
+        if (!clear && addArr == null && doneArr == null && undoneArr == null && removeArr == null) {
+            return "Error: nothing to change: pass add, done, undone, remove or clear.";
+        }
+
+        List<String> added = new ArrayList<>();
+        if (addArr != null) {
+            for (int i = 0; i < addArr.length(); i++) {
+                String t = addArr.optString(i, "").trim();
+                if (!t.isEmpty() && !added.contains(t)) added.add(t);
+            }
+        }
+
+        Sessions.Session session = Sessions.active();
+        StringBuilder notes = new StringBuilder();
+        synchronized (TODO_LOCK) {
+            List<TodoTask> list = todoOf(session);
+            if (clear) {
+                list.clear();
+            } else {
+                Set<Integer> doneIdx = todoIndexes(doneArr);
+                Set<Integer> undoneIdx = todoIndexes(undoneArr);
+                Set<Integer> removeIdx = todoIndexes(removeArr);
+                int before = list.size();
+                Set<Integer> badIdx = new java.util.TreeSet<>();
+                for (int idx : doneIdx) if (idx < 1 || idx > before) badIdx.add(idx);
+                for (int idx : undoneIdx) if (idx < 1 || idx > before) badIdx.add(idx);
+                for (int idx : removeIdx) if (idx < 1 || idx > before) badIdx.add(idx);
+                List<TodoTask> kept = new ArrayList<>();
+                for (int i = 0; i < before; i++) {
+                    TodoTask task = list.get(i);
+                    int idx = i + 1;
+                    if (removeIdx.contains(idx)) continue;
+                    if (doneIdx.contains(idx)) task.done = true;
+                    else if (undoneIdx.contains(idx)) task.done = false;
+                    kept.add(task);
+                }
+                list.clear();
+                list.addAll(kept);
+                if (!badIdx.isEmpty()) {
+                    notes.append("Ignored indexes that do not exist: ");
+                    boolean first = true;
+                    for (int idx : badIdx) {
+                        if (!first) notes.append(", ");
+                        notes.append(idx);
+                        first = false;
+                    }
+                    notes.append(".\n");
+                }
+            }
+            int skipped = 0;
+            for (String t : added) {
+                if (list.size() >= MAX_TODO_TASKS) {
+                    skipped++;
+                    continue;
+                }
+                list.add(new TodoTask(t, false));
+            }
+            if (skipped > 0) {
+                notes.append("The list is full (max ").append(MAX_TODO_TASKS).append(" tasks): ")
+                        .append(skipped).append(" task(s) not added.\n");
+            }
+            storeTodo(session, list);
+        }
+        todoChanged(ctx);
+        return notes + todoTextNow();
+    }
+
+    /**
+     * The pending task list of the session in use, in one line ("1. [ ] A; 2. [x] B"), or ""
+     * when there is none. It is added to every user message so the model always knows the
+     * current tasks (even when the history was trimmed) and can keep them up to date.
+     */
+    static String pendingTasksInline(Context ctx) {
+        Sessions.Session session = Sessions.active();
+        synchronized (TODO_LOCK) {
+            List<TodoTask> list = todoOf(session);
+            if (list.isEmpty()) return "";
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < list.size(); i++) {
+                if (i > 0) sb.append("; ");
+                TodoTask t = list.get(i);
+                sb.append(i + 1).append(". ").append(t.done ? "[x] " : "[ ] ").append(t.text);
+            }
+            return sb.toString();
+        }
+    }
+
+    private static Set<Integer> todoIndexes(JSONArray arr) {
+        Set<Integer> set = new java.util.TreeSet<>();
+        if (arr == null) return set;
+        for (int i = 0; i < arr.length(); i++) {
+            int idx = arr.optInt(i, -1);
+            if (idx != -1) set.add(idx);
+        }
+        return set;
+    }
+
+    private static String todoTextNow() {
+        Sessions.Session session = Sessions.active();
+        synchronized (TODO_LOCK) {
+            List<TodoTask> list = todoOf(session);
+            String[] tasks = new String[list.size()];
+            boolean[] done = new boolean[list.size()];
+            for (int i = 0; i < list.size(); i++) {
+                tasks[i] = list.get(i).text;
+                done[i] = list.get(i).done;
+            }
+            return todoText(tasks, done);
+        }
+    }
+
+    /* the list as the model sees it: 1-based numbers, [x] for completed tasks */
+    static String todoText(String[] tasks, boolean[] done) {
+        if (tasks == null || tasks.length == 0) return "The pending task list is empty.";
+        StringBuilder sb = new StringBuilder("Pending task list (")
+                .append(tasks.length).append(tasks.length == 1 ? " task):" : " tasks):");
+        for (int i = 0; i < tasks.length; i++) {
+            boolean d = done != null && i < done.length && done[i];
+            sb.append('\n').append(i + 1).append(". ").append(d ? "[x] " : "[ ] ").append(tasks[i]);
+        }
+        return sb.toString();
+    }
+
+    /* ------------------------------ ask_user ------------------------------ */
+
+    /** Shows the question dialog on the chat (ask_user) and waits for the user to answer. */
+    public interface QuestionListener {
+        /** Returns the chosen options (or the typed text as a single entry), or null when the
+            user cancels or the chat is gone. Called from the tools thread; blocks until then. */
+        String[] ask(String question, String[] options, boolean multiple);
+    }
+
+    private static volatile QuestionListener questionListener;
+
+    public static void setQuestionListener(QuestionListener listener) {
+        questionListener = listener;
+    }
+
+    private static String askUser(Context ctx, JSONObject args) {
+        String question = args.optString("question", "").trim();
+        if (question.isEmpty()) return "Error: the question is required.";
+        String[] options = askOptions(args.optJSONArray("options"));
+        boolean multiple = args.optBoolean("multiple", false) && options.length > 0;
+        QuestionListener listener = questionListener;
+        if (listener == null) return "Error: the chat is not available to ask the user.";
+        return askUserResult(listener.ask(question, options, multiple));
+    }
+
+    /* options of ask_user: trimmed, without empties nor repeats, in the given order */
+    static String[] askOptions(JSONArray array) {
+        if (array == null) return new String[0];
+        List<String> out = new ArrayList<>();
+        for (int i = 0; i < array.length(); i++) {
+            String o = array.optString(i, "").trim();
+            if (!o.isEmpty() && !out.contains(o)) out.add(o);
+        }
+        return out.toArray(new String[0]);
+    }
+
+    /** Answer text returned to the model: the chosen answers or that the user did not answer. */
+    static String askUserResult(String[] answer) {
+        if (answer == null || answer.length == 0) {
+            return "The user did not answer the question (the dialog was cancelled).";
+        }
+        return "User's answer: " + String.join(", ", answer);
+    }
+
     /* ----------------------------- Images (vision) ----------------------------- */
 
     private static final int MAX_IMAGE_BYTES = 32 * 1024 * 1024;
+    private static final int MAX_IMAGE_REDIRECTS = 5;
+    private static final String IMAGE_TOO_LARGE = "Error: the image is too large (max 32 MiB).";
+
+    /* Raised by readUpTo() when the stream goes over MAX_IMAGE_BYTES, so the caller can say
+       "the image is too large" instead of a generic "could not read/download the image" */
+    private static final class ImageTooLargeException extends IOException {
+        ImageTooLargeException() {
+            super(IMAGE_TOO_LARGE);
+        }
+    }
 
     /** Notifies the UI when an image has to be shown in the chat (analyze_image or show_image). */
     public interface ImagePreviewListener {
@@ -2098,6 +2910,7 @@ public final class PhoneTools {
 
     private static LoadedImage loadImage(Context ctx, String url, String path, String latest) {
         LoadedImage img = new LoadedImage();
+        String latestName = "";
         try {
             if (!url.isEmpty()) {
                 img.bytes = downloadImage(url);
@@ -2134,19 +2947,25 @@ public final class PhoneTools {
                                 + "ask the user to accept it and try again.";
                         return img;
                     }
-                    uri = latestImageUri(ctx, kind);
-                    if (uri == null) {
+                    LocalImage found = latestImage(ctx, kind);
+                    if (found == null) {
                         img.error = "No image found (" + kind + ") on the phone.";
                         return img;
                     }
+                    uri = found.uri;
+                    latestName = found.name;
                 }
                 img.bytes = readImageUri(ctx, uri);
                 if (img.bytes == null) {
                     img.error = "Error: could not read the image.";
                     return img;
                 }
-                img.name = uri.getLastPathSegment() != null ? uri.getLastPathSegment() : "image";
+                img.name = !latestName.isEmpty() ? latestName
+                        : (uri.getLastPathSegment() != null ? uri.getLastPathSegment() : "image");
             }
+        } catch (ImageTooLargeException e) {
+            img.error = IMAGE_TOO_LARGE;
+            return img;
         } catch (SecurityException se) {
             img.error = "Error: missing permission to read the image ("
                     + se.getClass().getSimpleName() + ").";
@@ -2160,7 +2979,7 @@ public final class PhoneTools {
             return img;
         }
         if (img.bytes.length > MAX_IMAGE_BYTES) {
-            img.error = "Error: the image is too large (max 32 MiB).";
+            img.error = IMAGE_TOO_LARGE;
             return img;
         }
         return img;
@@ -2252,9 +3071,75 @@ public final class PhoneTools {
         return ctx.checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED;
     }
 
-    private static Uri latestImageUri(Context ctx, String kind) {
+    /* an image of the phone: its URI, its name and when it was taken (milliseconds) */
+    static final class LocalImage {
+        Uri uri;
+        String name = "";
+        long time;
+    }
+
+    static boolean isImageName(String name) {
+        if (name == null) return false;
+        String n = name.toLowerCase(Locale.ROOT);
+        return n.endsWith(".png") || n.endsWith(".jpg") || n.endsWith(".jpeg")
+                || n.endsWith(".webp") || n.endsWith(".gif");
+    }
+
+    static boolean isScreenshotName(String name) {
+        if (name == null) return false;
+        String n = name.toLowerCase(Locale.ROOT);
+        return n.contains("screenshot") || n.contains("captura") || n.contains("capture")
+                || n.contains("screen_shot") || n.contains("scrnshot");
+    }
+
+    private static LocalImage newer(LocalImage a, LocalImage b) {
+        if (b == null) return a;
+        if (a == null) return b;
+        return b.time > a.time ? b : a;
+    }
+
+    /*
+     * Newest screenshot the app can see right now, without MediaStore: the screenshot of the
+     * assistant invocation (cacheDir/assist_screenshot.png) and the files of the screenshots
+     * folders. A screenshot just taken may not be indexed by MediaStore yet (and MIUI indexes
+     * it seconds later), so this is what makes latest=screenshot find the one from a moment ago.
+     */
+    private static LocalImage newestScreenshotFile(Context ctx) {
+        LocalImage best = null;
+        try {
+            File assist = new File(ctx.getCacheDir(), "assist_screenshot.png");
+            if (assist.isFile()) {
+                LocalImage c = new LocalImage();
+                c.uri = Uri.fromFile(assist);
+                c.name = assist.getName();
+                c.time = assist.lastModified();
+                best = newer(best, c);
+            }
+        } catch (Exception ignored) {}
+        try {
+            File ext = android.os.Environment.getExternalStorageDirectory();
+            String[] dirs = {"Pictures/Screenshots", "DCIM/Screenshots", "Screenshots"};
+            for (String d : dirs) {
+                File[] files = new File(ext, d).listFiles();
+                if (files == null) continue;
+                for (File f : files) {
+                    if (!f.isFile() || !isImageName(f.getName())
+                            || !isScreenshotName(f.getName())) continue;
+                    LocalImage c = new LocalImage();
+                    c.uri = Uri.fromFile(f);
+                    c.name = f.getName();
+                    c.time = f.lastModified();
+                    best = newer(best, c);
+                }
+            }
+        } catch (Exception ignored) {}
+        return best;
+    }
+
+    private static LocalImage latestImageFromMediaStore(Context ctx, String kind) {
         Uri base = MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
-        String[] proj = {MediaStore.Images.Media._ID, MediaStore.Images.Media.DISPLAY_NAME};
+        String[] proj = {MediaStore.Images.Media._ID, MediaStore.Images.Media.DISPLAY_NAME,
+                MediaStore.Images.Media.DATE_ADDED};
         Cursor c = null;
         try {
             c = ctx.getContentResolver().query(base, proj, null, null,
@@ -2262,16 +3147,20 @@ public final class PhoneTools {
             if (c == null) return null;
             int idCol = c.getColumnIndex(MediaStore.Images.Media._ID);
             int nameCol = c.getColumnIndex(MediaStore.Images.Media.DISPLAY_NAME);
+            int addedCol = c.getColumnIndex(MediaStore.Images.Media.DATE_ADDED);
             int scanned = 0;
             while (c.moveToNext() && scanned < 80) {
                 scanned++;
-                String name = nameCol >= 0 && !c.isNull(nameCol)
-                        ? c.getString(nameCol).toLowerCase(Locale.ROOT) : "";
-                boolean isShot = name.contains("screenshot") || name.contains("captura")
-                        || name.contains("capture");
+                String name = nameCol >= 0 && !c.isNull(nameCol) ? c.getString(nameCol) : "";
+                boolean isShot = isScreenshotName(name);
                 if ("screenshot".equals(kind) && !isShot) continue;
                 if ("photo".equals(kind) && isShot) continue;
-                return ContentUris.withAppendedId(base, c.getLong(idCol));
+                LocalImage found = new LocalImage();
+                found.uri = ContentUris.withAppendedId(base, c.getLong(idCol));
+                found.name = name;
+                /* DATE_ADDED is in seconds */
+                found.time = addedCol >= 0 && !c.isNull(addedCol) ? c.getLong(addedCol) * 1000L : 0L;
+                return found;
             }
         } catch (Exception ignored) {
         } finally {
@@ -2280,35 +3169,153 @@ public final class PhoneTools {
         return null;
     }
 
+    /**
+     * Newest image of the requested kind: for "screenshot" the newest of the assistant
+     * invocation screenshot, the screenshots folders on disk and MediaStore (by real time, so
+     * the one just captured wins even before it is indexed); for "photo"/"any" MediaStore.
+     */
+    static LocalImage latestImage(Context ctx, String kind) {
+        LocalImage best = null;
+        if (!"photo".equals(kind)) best = newestScreenshotFile(ctx);
+        LocalImage store = latestImageFromMediaStore(ctx, kind);
+        return newer(best, store);
+    }
+
+    /* waits a moment for the screenshot just taken (the system saves it after the action) */
+    private static LocalImage waitForNewScreenshot(Context ctx, long started) {
+        for (int i = 0; i < 20; i++) {
+            LocalImage shot = newestScreenshotFile(ctx);
+            if (shot != null && shot.time >= started - 1000) return shot;
+            try {
+                Thread.sleep(120);
+            } catch (InterruptedException e) {
+                break;
+            }
+        }
+        LocalImage shot = latestImageFromMediaStore(ctx, "screenshot");
+        return shot != null && shot.time >= started - 1000 ? shot : null;
+    }
+
     private static byte[] readImageUri(Context ctx, Uri uri) throws Exception {
         if ("file".equals(uri.getScheme())) {
             String p = uri.getPath();
             if (p == null) return null;
             try (FileInputStream fis = new FileInputStream(new File(p))) {
-                return readUpTo(fis, MAX_IMAGE_BYTES + 1);
+                return readUpTo(fis, MAX_IMAGE_BYTES);
             }
         }
         try (InputStream is = ctx.getContentResolver().openInputStream(uri)) {
             if (is == null) return null;
-            return readUpTo(is, MAX_IMAGE_BYTES + 1);
+            return readUpTo(is, MAX_IMAGE_BYTES);
         }
     }
 
+    /*
+     * The URL is chosen by the model and the bytes end up in the vision API, so the local
+     * network is off limits: a page read with web_fetch could talk the model into "reading"
+     * http://192.168.1.1/ or a service on localhost (prompt injection). Only encrypted https://
+     * is accepted (the manifest blocks cleartext anyway), every hop of the redirect chain is
+     * checked, and the host has to resolve to addresses outside loopback, private, link-local,
+     * CGNAT, multicast and local IPv6 ranges.
+     */
     private static byte[] downloadImage(String url) throws Exception {
-        HttpURLConnection conn = null;
-        try {
-            conn = (HttpURLConnection) new URL(url).openConnection();
-            conn.setConnectTimeout(15000);
-            conn.setReadTimeout(30000);
-            conn.setInstanceFollowRedirects(true);
-            int code = conn.getResponseCode();
-            if (code < 200 || code >= 300) return null;
-            try (InputStream is = conn.getInputStream()) {
-                return readUpTo(is, MAX_IMAGE_BYTES + 1);
+        String current = url;
+        for (int hop = 0; hop <= MAX_IMAGE_REDIRECTS; hop++) {
+            URL u = new URL(current);
+            String scheme = u.getProtocol() == null ? "" : u.getProtocol().toLowerCase(Locale.ROOT);
+            if (!"http".equals(scheme) && !"https".equals(scheme)) {
+                throw new IOException("only https URLs are allowed (got " + scheme + "://)");
             }
-        } finally {
-            if (conn != null) conn.disconnect();
+            if ("http".equals(scheme)) {
+                /* the manifest blocks cleartext (usesCleartextTraffic="false"), so an http:// URL
+                   only fails later with an unrelated "could not download" error */
+                throw new IOException("http:// is not allowed: the app blocks unencrypted traffic, "
+                        + "use an https:// URL");
+            }
+            String host = u.getHost();
+            if (host == null || host.isEmpty()) throw new IOException("the URL has no host");
+            checkPublicHost(host);
+
+            HttpURLConnection conn = null;
+            try {
+                conn = (HttpURLConnection) u.openConnection();
+                conn.setInstanceFollowRedirects(false);
+                conn.setConnectTimeout(15000);
+                conn.setReadTimeout(30000);
+                int code = conn.getResponseCode();
+                if (code >= 300 && code < 400) {
+                    String location = conn.getHeaderField("Location");
+                    if (location == null) return null;
+                    /* the next hop is resolved and checked again by the next iteration */
+                    current = new URL(u, location).toString();
+                    continue;
+                }
+                if (code < 200 || code >= 300) return null;
+                try (InputStream is = conn.getInputStream()) {
+                    return readUpTo(is, MAX_IMAGE_BYTES);
+                }
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
         }
+        throw new IOException("too many redirects (max " + MAX_IMAGE_REDIRECTS + ")");
+    }
+
+    private static void checkPublicHost(String host) throws Exception {
+        InetAddress[] addrs = InetAddress.getAllByName(host);
+        if (addrs == null || addrs.length == 0) {
+            throw new IOException("the host '" + host + "' has no address");
+        }
+        for (InetAddress a : addrs) {
+            if (!isPublicAddress(a)) {
+                throw new IOException("the host '" + host + "' resolves to a local or private address ("
+                        + a.getHostAddress() + "), which is not allowed");
+            }
+        }
+    }
+
+    static boolean isPublicAddress(InetAddress a) {
+        if (a == null) return false;
+        if (a.isAnyLocalAddress() || a.isLoopbackAddress() || a.isLinkLocalAddress()
+                || a.isSiteLocalAddress() || a.isMulticastAddress()) {
+            return false;
+        }
+        byte[] b = a.getAddress();
+        if (b == null) return false;
+        if (b.length == 4) {
+            int b0 = b[0] & 0xFF, b1 = b[1] & 0xFF;
+            if (b0 == 0) return false;                               // 0.0.0.0/8
+            if (b0 == 10) return false;                              // 10.0.0.0/8
+            if (b0 == 127) return false;                             // loopback
+            if (b0 == 169 && b1 == 254) return false;                // link-local
+            if (b0 == 172 && b1 >= 16 && b1 <= 31) return false;     // 172.16.0.0/12
+            if (b0 == 192 && b1 == 168) return false;                // 192.168.0.0/16
+            if (b0 == 100 && b1 >= 64 && b1 <= 127) return false;    // CGNAT 100.64.0.0/10
+            if (b0 >= 224) return false;                             // multicast and reserved
+            return true;
+        }
+        if (b.length == 16) {
+            /* ::ffff:a.b.c.d (IPv4-mapped): the IPv4 address decides */
+            boolean mapped = true;
+            for (int i = 0; i < 10; i++) {
+                if (b[i] != 0) {
+                    mapped = false;
+                    break;
+                }
+            }
+            if (mapped && (b[10] & 0xFF) == 0xFF && (b[11] & 0xFF) == 0xFF) {
+                try {
+                    return isPublicAddress(InetAddress.getByAddress(
+                            new byte[]{b[12], b[13], b[14], b[15]}));
+                } catch (Exception e) {
+                    return false;
+                }
+            }
+            if ((b[0] & 0xFE) == 0xFC) return false;                 // fc00::/7 unique local
+            if ((b[0] & 0xFF) == 0xFE && (b[1] & 0xC0) == 0x80) return false; // fe80::/10 link-local
+            return true;
+        }
+        return true;
     }
 
     private static byte[] readUpTo(InputStream is, int max) throws Exception {
@@ -2317,7 +3324,7 @@ public final class PhoneTools {
         int n;
         while ((n = is.read(buf)) > 0) {
             bos.write(buf, 0, n);
-            if (bos.size() > max) return null;
+            if (bos.size() > max) throw new ImageTooLargeException();
         }
         return bos.toByteArray();
     }

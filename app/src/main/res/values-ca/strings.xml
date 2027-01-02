@@ -7,10 +7,12 @@
 
     <string name="input_hint">Pregunta a MongoIA…</string>
     <string name="send">Enviar</string>
+    <string name="stop_answer">Aturar la resposta</string>
     <string name="settings">Configuració</string>
     <string name="settings_api_key">Clau API de DeepSeek</string>
     <string name="settings_language">Idioma (veu i interfície)</string>
     <string name="settings_max_tool_rounds">Màximes crides a tools</string>
+    <string name="settings_assistant_name">Nom de l\'assistent</string>
     <string name="save">Guardar</string>
     <string name="cancel">Cancel·lar</string>
     <string name="error_prefix">Error: </string>
@@ -18,6 +20,7 @@
     <string name="mic_permission_denied">Permís de micròfon denegat.</string>
     <string name="no_heard">No t\'he sentit bé.</string>
     <string name="image_open_failed">Cap aplicació pot obrir aquesta imatge.</string>
+    <string name="file_open_failed">Cap aplicació pot obrir aquest fitxer.</string>
     <string name="back">Enrere</string>
     <string name="settings_protected_apps">Aplicacions protegides</string>
     <string name="settings_protected_apps_desc">MongoIA no llegirà les seves notificacions ni la seva pantalla, no en farà captures i no les tocarà.</string>
@@ -60,6 +63,13 @@
     <string name="tc_web_search">Buscar a Internet: %1$s</string>
     <string name="tc_web_fetch">Llegir una pàgina web</string>
     <string name="tc_show_image">Mostrar una imatge</string>
+    <string name="tc_show_formula">Dibuixar una fórmula</string>
+    <string name="tc_write_file">Escriure un fitxer</string>
+    <string name="tc_show_file">Mostrar un fitxer</string>
+    <string name="tc_ask_user">Fer una pregunta</string>
+    <string name="tc_ask_user_q">Preguntar: %1$s</string>
+    <string name="tc_set_todo_list">Preparar la llista de tasques</string>
+    <string name="tc_update_todo_list">Actualitzar les tasques pendents</string>
     <string name="tc_list_sessions">Mirar les converses anteriors</string>
     <string name="tc_read_session">Obrir una conversa anterior</string>
     <string name="tc_search_sessions">Buscar en converses anteriors: %1$s</string>
@@ -83,4 +93,14 @@
     <string name="role_unavailable">El rol d\'assistent digital no està disponible en aquest dispositiu.</string>
     <string name="role_already">MongoIA ja és l\'assistent digital.</string>
     <string name="role_request_failed">No s\'ha pogut demanar el rol d\'assistent: %1$s</string>
+
+    <!-- ask_user dialog -->
+    <string name="ask_title">Pregunta</string>
+    <string name="ask_answer">Respon</string>
+    <string name="ask_hint">Escriu la teva resposta…</string>
+
+    <!-- pending task list -->
+    <string name="todo_title">Tasques pendents</string>
+    <string name="todo_hide">Amagar</string>
+    <string name="todo_show">Mostrar</string>
 </resources>

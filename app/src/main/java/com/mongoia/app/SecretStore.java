@@ -34,8 +34,36 @@ public final class SecretStore {
 
     private SecretStore() {}
 
+    /* The key is read from the Keystore once and kept in memory for the rest of the process:
+       the first read may generate the AES key (hundreds of ms), and every read after that is
+       just a field - never a Keystore call on the main thread. */
+    private static String cached;
+    private static boolean loaded;
+
+    /** Reads the key on a background thread so the first UI access finds it in memory. */
+    public static void warmUp(Context ctx) {
+        final Context app = ctx.getApplicationContext();
+        Thread t = new Thread(() -> {
+            try {
+                getApiKey(app);
+            } catch (Exception e) {
+                android.util.Log.i("MongoIA", "api key warm-up failed: " + e);
+            }
+        }, "mongoia-api-key");
+        t.setDaemon(true);
+        t.start();
+    }
+
     /** The stored API key, or "" when there is none. Migrates an old plain text value. */
     public static synchronized String getApiKey(Context ctx) {
+        if (loaded) return cached;
+        String key = readApiKey(ctx);
+        cached = key;
+        loaded = true;
+        return key;
+    }
+
+    private static String readApiKey(Context ctx) {
         SharedPreferences prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         String enc = prefs.getString(PREF_ENC, "");
         if (enc != null && !enc.isEmpty()) {
@@ -57,6 +85,8 @@ public final class SecretStore {
         SharedPreferences prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         if (value == null || value.isEmpty()) {
             prefs.edit().remove(PREF_ENC).remove(PREF_PLAIN).apply();
+            cached = "";
+            loaded = true;
             return;
         }
         String enc = encrypt(value);
@@ -66,6 +96,8 @@ public final class SecretStore {
             /* no keystore on this device: keep the app usable */
             prefs.edit().putString(PREF_PLAIN, value).remove(PREF_ENC).apply();
         }
+        cached = value;
+        loaded = true;
     }
 
     private static SecretKey keystoreKey(boolean create) {

@@ -51,18 +51,73 @@ public final class DeepSeekClient {
 
     static final String PREF_MAX_TOOL_ROUNDS = "max_tool_rounds";
     static final int DEFAULT_MAX_TOOL_ROUNDS = 50;
+    /* hard ceiling: a value typed in Settings cannot turn a model loop into tens of thousands
+       of API calls */
+    static final int MAX_TOOL_ROUNDS = 100;
     /* consecutive identical tool calls (same name, arguments and result) that abort the turn */
     private static final int REPEAT_LIMIT = 3;
 
-    /* Maximum tool rounds, configurable in Settings; falls back to the default if empty or invalid */
-    static int maxToolRounds(Context ctx) {
-        String v = ctx.getSharedPreferences("mongoia", Context.MODE_PRIVATE)
-                .getString(PREF_MAX_TOOL_ROUNDS, "");
+    static final String PREF_ASSISTANT_NAME = "assistant_name";
+    static final String DEFAULT_ASSISTANT_NAME = "MongoIA, Mongo";
+
+    /*
+     * The names the assistant answers to, as typed in Settings ("MongoIA, Mongo"): the first
+     * one is its name, the rest are aliases the user may call it by. Commas separate them;
+     * empty parts are dropped, and with nothing usable the default is used.
+     */
+    static String[] assistantNames(Context ctx) {
+        return parseAssistantNames(ctx.getSharedPreferences("mongoia", Context.MODE_PRIVATE)
+                .getString(PREF_ASSISTANT_NAME, ""));
+    }
+
+    /* "MongoIA, Mongo" -> {"MongoIA", "Mongo"}; pure, so it is unit tested without Android */
+    static String[] parseAssistantNames(String raw) {
+        java.util.List<String> names = new java.util.ArrayList<>();
+        if (raw != null) addNames(names, raw);
+        if (names.isEmpty()) addNames(names, DEFAULT_ASSISTANT_NAME);
+        return names.toArray(new String[0]);
+    }
+
+    private static void addNames(java.util.List<String> names, String raw) {
+        for (String part : raw.split(",")) {
+            String n = part.replaceAll("\\s+", " ").trim();
+            if (n.length() > 30) n = n.substring(0, 30).trim();
+            if (!n.isEmpty() && !names.contains(n)) names.add(n);
+            if (names.size() >= 5) return;
+        }
+    }
+
+    /* Tells the model how it is called, built from the Settings field */
+    private static String nameRule(Context ctx) {
+        return nameRuleFor(assistantNames(ctx));
+    }
+
+    static String nameRuleFor(String[] names) {
+        StringBuilder sb = new StringBuilder("Your name is ").append(names[0]).append('.');
+        if (names.length > 1) {
+            sb.append(" The user may also call you ");
+            for (int i = 1; i < names.length; i++) {
+                if (i > 1) sb.append(i == names.length - 1 ? " or " : ", ");
+                sb.append(names[i]);
+            }
+            sb.append(": they are all you, answer to any of them.");
+        }
+        return sb.append(' ').toString();
+    }
+
+    /* Rounds from the Settings text: empty or invalid -> the default, never above the cap. */
+    static int parseToolRounds(String raw) {
         try {
-            int n = Integer.parseInt(v == null ? "" : v.trim());
-            if (n > 0) return n;
+            int n = Integer.parseInt(raw == null ? "" : raw.trim());
+            if (n > 0) return Math.min(n, MAX_TOOL_ROUNDS);
         } catch (NumberFormatException ignored) { }
         return DEFAULT_MAX_TOOL_ROUNDS;
+    }
+
+    /* Maximum tool rounds, configurable in Settings */
+    static int maxToolRounds(Context ctx) {
+        return parseToolRounds(ctx.getSharedPreferences("mongoia", Context.MODE_PRIVATE)
+                .getString(PREF_MAX_TOOL_ROUNDS, ""));
     }
 
     private static final String SYSTEM_PROMPT =
@@ -70,7 +125,7 @@ public final class DeepSeekClient {
             + "in the app Settings) and keep it short: a sentence or two, or a few short lines when that "
             + "is clearer. Do not extend yourself. "
             + "Every user message is preceded by a 'latest_reminder' entry with the date, weekday, location, "
-            + "platform and language, and carries an origin tag: if it is 'audio (transcribed voice)' the user is speaking to you "
+            + "platform and language, and carries an origin tag and a [pending tasks: …] tag: if the origin is 'audio (transcribed voice)' the user is speaking to you "
             + "and your answer will be read aloud, so write plain speech (no lists, no symbols, no Markdown); if it is "
             + "'text typed in the box' the user is writing and you may use Markdown (short lists, bold, code, links) as long as "
             + "it stays brief. "
@@ -82,7 +137,16 @@ public final class DeepSeekClient {
             + "inspect the screen, tap by text, type text into fields (type_text), press enter, "
             + "read and clear notifications), understand images (analyze_image: URL, path, latest screenshot "
             + "or photo) and show an image to the user in the chat (show_image: URL, path or latest "
-            + "screenshot/photo; tapping it opens the file). When the user "
+            + "screenshot/photo; tapping it opens the file). For complex maths formulas load show_formula "
+            + "with search_tool and call it: it draws the formula in the chat on the phone (LaTeX subset: "
+            + "\\frac, \\sqrt, ^ and _, Greek letters, \\sum, \\int, \\left ... \\right, matrices...). The "
+            + "answer text is plain Markdown and cannot show formulas, so do not write raw LaTeX there; "
+            + "very simple expressions can be written inline with Unicode (x², √, ∫). You can write text "
+            + "files on the phone with write_file (a relative path goes to Download/MongoIA, visible in the "
+            + "Files app; absolute paths under Download/ or Documents/ work too) and offer any file in the "
+            + "chat with show_file (icon + name; tapping it opens the system app chooser). When the user "
+            + "asks for a note, document, list, script or any file, create it with write_file and offer it "
+            + "with show_file. When the user "
             + "asks you to do something on the phone, call search_tool first with a short query; the tools "
             + "returned will be available and you can call them on the next step. Do not invent tools that were not "
             + "returned. If a tool call fails, do not repeat the same action over and over nor take "
@@ -94,6 +158,17 @@ public final class DeepSeekClient {
             + "If the user asks which options or permissions you have enabled, use get_accessibility_status "
             + "(first via search_tool). After running the tools, briefly confirm the result. "
             + "You can also search the web (web_search) and read a web page (web_fetch) with search_tool. "
+            + "When something is ambiguous or you need the user to choose or confirm, load ask_user with "
+            + "search_tool and call it: it shows a dialog with the question and the options (buttons, or "
+            + "checkboxes with multiple=true; without options the user types the answer) and returns the "
+            + "answer. Prefer asking to guessing, but do not ask when you can find it yourself. "
+            + "When a job has several steps (or the user asks you to keep track of pending tasks), show the "
+            + "list above the chat box with set_todo_list (load it with search_tool) and keep it up to date "
+            + "with update_todo_list as you progress: mark each task done when it is finished, add or remove "
+            + "tasks, or clear the list when everything is done. The user cannot edit the list; only you do. "
+            + "Every user message carries the current list in its [pending tasks: …] tag: check it on every "
+            + "turn and fix anything stale (a finished task still pending, a task that no longer applies), "
+            + "and clear the list when nothing is pending. Do not leave finished steps pending. "
             + "The previous chat sessions are kept on the phone: with search_tool you can load list_sessions "
             + "(id, title, first and last date), search_sessions (find text in the history), read_session "
             + "(read a whole conversation; it also resumes it, so the following messages go on in that session) "
@@ -105,16 +180,22 @@ public final class DeepSeekClient {
             + "of a screenshot of it: use it to know what the user is talking about, and that path can "
             + "be given to analyze_image (path) if you need to see the screen.";
 
-    /* Sessions of previous runs are on disk (see Sessions); this one starts clean on every app start */
-    public static void resetHistory() {
-        Sessions.reset();
+    /* Back = new conversation: the session in use is dropped and the next start begins clean
+       (otherwise the last session is resumed, see Sessions.resumeLast) */
+    public static void resetHistory(Context ctx) {
+        Sessions.reset(ctx);
         PhoneTools.resetSession();
+        /* the pending task list belongs to the session: a new one starts with no tasks */
+        PhoneTools.syncTodoList();
     }
 
     /* The language chosen in Settings (voice & interface) is the one the answer must be in */
     private static String languageRule(Context ctx) {
-        String code = ctx.getSharedPreferences("mongoia", Context.MODE_PRIVATE)
-                .getString("lang", "ca-ES");
+        return languageRuleFor(ctx.getSharedPreferences("mongoia", Context.MODE_PRIVATE)
+                .getString("lang", "ca-ES"));
+    }
+
+    static String languageRuleFor(String code) {
         String lc = code == null ? "" : code.toLowerCase(java.util.Locale.ROOT);
         String name;
         if (lc.startsWith("ca")) name = "Catalan";
@@ -146,12 +227,33 @@ public final class DeepSeekClient {
             {"dissabte", "sábado", "Saturday", "samedi", "sabato", "sábado", "Samstag"},
             {"diumenge", "domingo", "Sunday", "dimanche", "domenica", "domingo", "Sonntag"}};
 
-    private static int languageIndex(String code) {
+    static int languageIndex(String code) {
         String lc = code == null ? "" : code.toLowerCase(java.util.Locale.ROOT);
         for (int i = 0; i < REMINDER_CODES.length; i++) {
             if (lc.startsWith(REMINDER_CODES[i])) return i;
         }
         return 2; /* English */
+    }
+
+    /**
+     * Context line at the top of the user message: [time…] [mode…] [pending tasks…]
+     * [screen context…]. The pending task list is repeated on every question so the model
+     * always sees the current tasks and can clean them up (mark done, remove, clear) even if
+     * it forgot on the previous turn, the history was trimmed or the app restarted.
+     */
+    static String userMeta(String time, boolean fromVoice, String pendingTasks, String screen) {
+        String meta = "[time: " + time + " | origin: "
+                + (fromVoice ? "audio (transcribed voice)" : "text typed in the box") + "]";
+        meta += fromVoice
+                ? " [mode: voice — answer to be listened to, no lists or symbols]"
+                : " [mode: text — you may use text formatting]";
+        if (pendingTasks != null && !pendingTasks.isEmpty()) {
+            meta += " [pending tasks: " + pendingTasks + " — the user cannot change this list, only "
+                    + "you do (update_todo_list): mark every task that is already done, add or remove "
+                    + "tasks, and clear the list when nothing is pending]";
+        }
+        if (screen != null && !screen.isEmpty()) meta += " [screen context: " + screen + "]";
+        return meta;
     }
 
     /**
@@ -161,8 +263,11 @@ public final class DeepSeekClient {
     private static String latestReminder(Context ctx, String location) {
         String code = ctx.getSharedPreferences("mongoia", Context.MODE_PRIVATE)
                 .getString("lang", "ca-ES");
+        return latestReminderFor(code, location, java.util.Calendar.getInstance());
+    }
+
+    static String latestReminderFor(String code, String location, java.util.Calendar cal) {
         int li = languageIndex(code);
-        java.util.Calendar cal = java.util.Calendar.getInstance();
         int dayIdx = (cal.get(java.util.Calendar.DAY_OF_WEEK) + 5) % 7; /* Monday = 0 */
         String date = new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
                 .format(cal.getTime());
@@ -186,51 +291,77 @@ public final class DeepSeekClient {
 
     public static void ask(final Context ctx, final String prompt, final boolean fromVoice,
                            final String location, final Callback cb) {
-        final String key = apiKey(ctx);
+        ask(ctx, prompt, fromVoice, () -> location, cb);
+    }
+
+    /* the request in flight (the stop button cuts it): its own flag and its open connection */
+    private static volatile java.util.concurrent.atomic.AtomicBoolean activeCancel;
+    private static volatile HttpURLConnection activeConn;
+
+    /** Stops the answer in flight: the stream is cut and the request ends quietly. */
+    public static void cancel() {
+        java.util.concurrent.atomic.AtomicBoolean c = activeCancel;
+        if (c != null) c.set(true);
+        HttpURLConnection conn = activeConn;
+        if (conn != null) {
+            try {
+                conn.disconnect();
+            } catch (Exception ignored) {}
+        }
+    }
+
+    /* the user pressed stop: carries the answer text that had already arrived */
+    private static final class CancelledException extends Exception {
+        final String partial;
+
+        CancelledException(String partial) {
+            this.partial = partial == null ? "" : partial;
+        }
+    }
+
+    /* The location may be slow to read on the phone: the supplier is called on the chat thread,
+       when the reminder of the message is built, never on the UI thread. */
+    public static void ask(final Context ctx, final String prompt, final boolean fromVoice,
+                           final java.util.function.Supplier<String> location, final Callback cb) {
         final Context appCtx = ctx.getApplicationContext();
         CHAT_POOL.execute(() -> {
+            Sessions.Session session = Sessions.active();
+            final java.util.concurrent.atomic.AtomicBoolean cancel =
+                    new java.util.concurrent.atomic.AtomicBoolean(false);
+            activeCancel = cancel;
+            JSONArray history = new JSONArray();
+            JSONArray messages = new JSONArray();
+            int turnStart = 0;
+            /* reminder + user message of this turn: saved even when the request fails */
+            JSONArray userTurn = null;
             try {
-                if (key == null || key.isEmpty()) {
-                    cb.onError("DeepSeek API key is missing");
-                    return;
-                }
-
                 /* conversation history (context accumulated in this session) */
-                Sessions.Session session = Sessions.active();
-                JSONArray history = new JSONArray();
                 synchronized (session) {
                     for (int i = 0; i < session.messages.length(); i++) {
                         history.put(session.messages.getJSONObject(i));
                     }
                 }
 
-                JSONArray messages = new JSONArray();
                 JSONObject sys = new JSONObject();
                 sys.put("role", "system");
-                sys.put("content", SYSTEM_PROMPT + languageRule(appCtx));
+                sys.put("content", SYSTEM_PROMPT + nameRule(appCtx) + languageRule(appCtx));
                 messages.put(sys);
                 JSONArray window = historyWindow(history);
                 for (int i = 0; i < window.length(); i++) messages.put(window.getJSONObject(i));
-                int turnStart = messages.length();
+                turnStart = messages.length();
 
                 String now = new java.text.SimpleDateFormat("HH:mm",
                         java.util.Locale.getDefault()).format(new java.util.Date());
-                /* date, weekday, location, platform and language travel in the latest_reminder */
-                String meta = "[time: " + now + " | origin: "
-                        + (fromVoice ? "audio (transcribed voice)" : "text typed in the box")
-                        + "]";
-                if (fromVoice) {
-                    meta += " [mode: voice — answer to be listened to, no lists or symbols]";
-                } else {
-                    meta += " [mode: text — you may use text formatting]";
-                }
-                /* what was on screen when the app was invoked as the phone's assistant */
-                String screen = AssistContext.takeDescription();
-                if (!screen.isEmpty()) meta += " [screen context: " + screen + "]";
+                /* date, weekday, location, platform and language travel in the latest_reminder;
+                   the pending task list travels in the meta of the user message (the
+                   latest_reminder content has a strict comma format the API validates) */
+                String meta = userMeta(now, fromVoice, PhoneTools.pendingTasksInline(appCtx),
+                        AssistContext.takeDescription());
 
                 JSONObject reminder = new JSONObject();
                 reminder.put("role", "latest_reminder");
-                reminder.put("content", latestReminder(appCtx, location));
+                reminder.put("content", latestReminder(appCtx,
+                        location == null ? "" : location.get()));
                 messages.put(reminder);
 
                 JSONObject user = new JSONObject();
@@ -238,13 +369,24 @@ public final class DeepSeekClient {
                 user.put("content", meta + "\n" + prompt);
                 messages.put(user);
 
+                userTurn = new JSONArray();
+                for (int i = turnStart; i < messages.length(); i++) userTurn.put(messages.get(i));
+
+                /* read on the pool thread: the first Keystore access can take hundreds of ms */
+                final String key = apiKey(appCtx);
+                if (key == null || key.isEmpty()) {
+                    commitFailedTurn(appCtx, session, history, userTurn, prompt);
+                    cb.onError("DeepSeek API key is missing");
+                    return;
+                }
+
                 /* the conversation title is only asked on the first request of a session
                    (https://api-docs.deepseek.com/guides/conversation_title/) */
                 boolean wantTitle;
                 synchronized (session) {
                     wantTitle = session.title.isEmpty();
                 }
-                ChatOutcome outcome = runToolLoop(key, appCtx, messages, wantTitle, cb);
+                ChatOutcome outcome = runToolLoop(key, appCtx, messages, wantTitle, cb, cancel);
 
                 /* save the whole turn (question, tool calls and answer) into the session; the
                    history it went with may have been trimmed for the request, so the full one
@@ -255,12 +397,64 @@ public final class DeepSeekClient {
                 Sessions.commit(appCtx, session, next, prompt, outcome.title);
                 /* read_session switches the conversation to the session it has read */
                 Sessions.applyPendingResume(appCtx);
+                PhoneTools.syncTodoList();
 
                 cb.onResult(outcome.reply);
+            } catch (CancelledException ce) {
+                /* the user pressed stop: the question and what was already answered stay in
+                   the session; no callback, the chat has already closed the answer */
+                commitCancelledTurn(appCtx, session, history, messages, turnStart, prompt, ce.partial);
             } catch (Exception e) {
+                /* the question stays on disk even when the request fails */
+                commitFailedTurn(appCtx, session, history, userTurn, prompt);
                 cb.onError(e.getClass().getSimpleName() + ": " + e.getMessage());
             }
         });
+    }
+
+    /*
+     * A stopped answer is kept in the session: the turn as it was sent so far (reminder, user
+     * message, tool calls and their results) plus the partial answer that was already shown.
+     */
+    private static void commitCancelledTurn(Context ctx, Sessions.Session session, JSONArray history,
+                                            JSONArray messages, int turnStart, String prompt,
+                                            String partial) {
+        try {
+            JSONArray next = new JSONArray();
+            for (int i = 0; i < history.length(); i++) next.put(history.getJSONObject(i));
+            for (int i = turnStart; i < messages.length(); i++) next.put(messages.get(i));
+            if (partial != null && !partial.isEmpty()) {
+                JSONObject asst = new JSONObject();
+                asst.put("role", "assistant");
+                asst.put("content", partial);
+                next.put(asst);
+            }
+            Sessions.commit(ctx, session, next, prompt, "");
+            Sessions.applyPendingResume(ctx);
+            PhoneTools.syncTodoList();
+        } catch (Exception e) {
+            android.util.Log.i("MongoIA", "cancelled turn not saved: " + e);
+        }
+    }
+
+    /*
+     * A turn that produced no answer (no API key, HTTP or network error) still saves the
+     * user's question, so it is not lost from the session. Only the reminder and the user
+     * message are written: nothing of the failed request (no half tool calls).
+     */
+    private static void commitFailedTurn(Context ctx, Sessions.Session session, JSONArray history,
+                                         JSONArray userTurn, String prompt) {
+        if (userTurn == null) return;
+        try {
+            JSONArray next = new JSONArray();
+            for (int i = 0; i < history.length(); i++) next.put(history.getJSONObject(i));
+            for (int i = 0; i < userTurn.length(); i++) next.put(userTurn.get(i));
+            Sessions.commit(ctx, session, next, prompt, "");
+            Sessions.applyPendingResume(ctx);
+            PhoneTools.syncTodoList();
+        } catch (Exception e) {
+            android.util.Log.i("MongoIA", "failed turn not saved: " + e);
+        }
     }
 
     /* characters of history sent to the model on every request (the oldest turns are dropped) */
@@ -272,7 +466,7 @@ public final class DeepSeekClient {
      * the budget is exceeded. Cutting always resumes at a 'user' message, so an assistant
      * message with tool_calls never travels without its tool results.
      */
-    private static JSONArray historyWindow(JSONArray history) {
+    static JSONArray historyWindow(JSONArray history) {
         JSONArray clean = new JSONArray();
         for (int i = 0; i < history.length(); i++) {
             JSONObject m = history.optJSONObject(i);
@@ -299,7 +493,7 @@ public final class DeepSeekClient {
         return out;
     }
 
-    private static int messageChars(JSONObject m) {
+    static int messageChars(JSONObject m) {
         if (m == null) return 0;
         int n = m.optString("content", "").length();
         JSONArray calls = m.optJSONArray("tool_calls");
@@ -318,13 +512,16 @@ public final class DeepSeekClient {
     }
 
     private static ChatOutcome runToolLoop(String key, Context ctx, JSONArray messages,
-                                           boolean wantTitle, Callback cb) throws Exception {
+                                           boolean wantTitle, Callback cb,
+                                           java.util.concurrent.atomic.AtomicBoolean cancel)
+            throws Exception {
         ChatOutcome outcome = new ChatOutcome();
         int maxRounds = maxToolRounds(ctx);
         String lastCall = null;
         String lastResult = null;
         int repeats = 0;
         for (int round = 0; round <= maxRounds; round++) {
+            if (cancel != null && cancel.get()) throw new CancelledException("");
             JSONObject body = new JSONObject();
             body.put("model", MODEL);
             body.put("messages", messages);
@@ -334,7 +531,7 @@ public final class DeepSeekClient {
             /* title only on the very first request of the conversation */
             if (wantTitle && round == 0) body.put("title", new JSONObject().put("enabled", true));
 
-            RoundResult r = streamRound(CHAT_ENDPOINT, key, body, cb);
+            RoundResult r = streamRound(CHAT_ENDPOINT, key, body, cb, cancel);
             if (outcome.title.isEmpty() && !r.title.isEmpty()) outcome.title = r.title;
 
             JSONObject asst = new JSONObject();
@@ -409,7 +606,8 @@ public final class DeepSeekClient {
     private static final long PARTIAL_INTERVAL_MS = 60;
 
     /** One chat round with stream: true (SSE). Accumulates content, reasoning and tool calls. */
-    private static RoundResult streamRound(String endpoint, String key, JSONObject body, Callback cb)
+    private static RoundResult streamRound(String endpoint, String key, JSONObject body, Callback cb,
+                                           java.util.concurrent.atomic.AtomicBoolean cancel)
             throws Exception {
         StringBuilder content = new StringBuilder();
         StringBuilder reasoning = new StringBuilder();
@@ -420,6 +618,8 @@ public final class DeepSeekClient {
         HttpURLConnection conn = null;
         try {
             conn = postJson(endpoint, key, body, "text/event-stream", 120000);
+            activeConn = conn;
+            if (cancel != null && cancel.get()) throw new CancelledException("");
 
             int code = conn.getResponseCode();
             if (code < 200 || code >= 300) {
@@ -430,6 +630,9 @@ public final class DeepSeekClient {
                     new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
                 String line;
                 while ((line = br.readLine()) != null) {
+                    if (cancel != null && cancel.get()) {
+                        throw new CancelledException(content.toString());
+                    }
                     if (!line.startsWith("data:")) continue;
                     String data = line.substring(5).trim();
                     if (data.isEmpty()) continue;
@@ -492,7 +695,14 @@ public final class DeepSeekClient {
                     }
                 }
             }
+        } catch (CancelledException ce) {
+            throw new CancelledException(content.toString());
+        } catch (Exception e) {
+            /* the stop button disconnects the connection: that read error is a cancellation */
+            if (cancel != null && cancel.get()) throw new CancelledException(content.toString());
+            throw e;
         } finally {
+            if (activeConn == conn) activeConn = null;
             if (conn != null) conn.disconnect();
         }
 

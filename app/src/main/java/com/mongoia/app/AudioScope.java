@@ -3,18 +3,21 @@ package com.mongoia.app;
 import android.media.audiofx.Visualizer;
 
 /**
- * Captures the audio being played (the assistant's voice) and computes its own FFT from
- * the 8-bit waveform, so the spectrum bands are clean floats instead of the saturated
- * byte FFT that Visualizer.getFft() returns.
+ * Measures the loudness of the audio being played (the assistant's voice) so the waveform
+ * reacts to it, and feeds it to the renderer through the same level the microphone uses:
+ * both voices are then drawn with the same centred profile.
  *
  * Waveform -> Hann window -> radix-2 FFT (1024 samples) -> BANDS = 40 voice-centred bands
- * between 90 Hz and 11 kHz (the middle of the strip is ~450 Hz, where a voice carries most
- * of its energy; logarithmic with exponent 1.5, so the bands are denser near the centre).
+ * between 90 Hz and 11 kHz; the compressed mean of those bands is the loudness.
  */
 public final class AudioScope {
 
     public static final int BANDS = 40;
 
+    /* start() and stop() are called from the UI thread (resetSpeech, onDestroy) and from the
+       TTS callbacks: the field is only touched while holding this instance's lock, so an
+       instance can never be released twice nor left released-but-non-null (which would make
+       start() return early and kill the voice reaction until the app restarts). */
     private Visualizer visualizer;
     private final float[] bands = new float[BANDS];
     private final float[] re = new float[1024];
@@ -28,10 +31,11 @@ public final class AudioScope {
         }
     }
 
-    public void start() {
+    public synchronized void start() {
         if (visualizer != null) return;
+        Visualizer v = null;
         try {
-            Visualizer v = new Visualizer(0); /* 0 = output mix */
+            v = new Visualizer(0); /* 0 = output mix */
             v.setCaptureSize(Visualizer.getCaptureSizeRange()[1]);
             v.setDataCaptureListener(new Visualizer.OnDataCaptureListener() {
                 @Override public void onWaveFormDataCapture(Visualizer vis, byte[] waveform, int rate) {
@@ -44,11 +48,17 @@ public final class AudioScope {
             visualizer = v;
         } catch (Throwable t) {
             android.util.Log.i("MongoIA", "audio capture not available: " + t);
+            /* a capture started halfway stays alive in the audio server otherwise */
+            if (v != null) {
+                try {
+                    v.release();
+                } catch (Throwable ignored) {}
+            }
             visualizer = null;
         }
     }
 
-    /* 8-bit waveform -> Hann window -> FFT -> BANDS voice-centred bands (90 Hz .. 11 kHz) */
+    /* 8-bit waveform -> Hann window -> FFT -> mean of the 40 voice bands (90 Hz .. 11 kHz) */
     private void spectrum(byte[] waveform, int rate) {
         if (waveform == null || waveform.length == 0 || rate <= 0) return;
         int n = Math.min(waveform.length, re.length);
@@ -65,7 +75,6 @@ public final class AudioScope {
         if (energy < 1e4) {        /* silence */
             agc *= 0.8f;
             for (int b = 0; b < BANDS; b++) bands[b] = 0f;
-            GLRenderer.setSpectrum(bands);
             GLRenderer.setRecording(0f);
             return;
         }
@@ -95,7 +104,7 @@ public final class AudioScope {
             if (mag > peak) peak = mag;
         }
 
-        /* slow automatic gain, then a dB-like curve for a lively spectrum */
+        /* slow automatic gain, then a dB-like curve so quiet syllables still move the lines */
         agc = Math.max(peak, agc * 0.90f);
         float level = 0f;
         float floor = agc * 0.0005f;
@@ -107,14 +116,10 @@ public final class AudioScope {
                 float v = (float) Math.log1p(20f * ratio) / logMax;
                 if (v < 0f) v = 0f;
                 if (v > 1f) v = 1f;
-                bands[b] = v;
                 level += v;
             }
             level /= BANDS;
-        } else {
-            for (int b = 0; b < BANDS; b++) bands[b] = 0f;
         }
-        GLRenderer.setSpectrum(bands);
         GLRenderer.setRecording(Math.min(1f, level * 1.6f));
     }
 
@@ -124,14 +129,14 @@ public final class AudioScope {
      * exponent 1.5 so the bands are denser (more resolution) near the centre, where the
      * voice lives, and sparser towards the extremes.
      */
-    private static float voiceFreq(float x, float fCentre, float fMin, float fMax) {
+    static float voiceFreq(float x, float fCentre, float fMin, float fMax) {
         float d = (float) Math.pow(Math.abs(x - 0.5f) * 2f, 1.5f);
         if (x < 0.5f) return (float) (fCentre * Math.pow(fMin / fCentre, d));
         return (float) (fCentre * Math.pow(fMax / fCentre, d));
     }
 
     /** In-place radix-2 FFT (n must be a power of two). */
-    private static void fft(float[] re, float[] im) {
+    static void fft(float[] re, float[] im) {
         int n = re.length;
         for (int i = 1, j = 0; i < n; i++) {
             int bit = n >> 1;
@@ -164,12 +169,14 @@ public final class AudioScope {
         }
     }
 
-    public void stop() {
+    public synchronized void stop() {
         if (visualizer == null) return;
         try {
             visualizer.setEnabled(false);
             visualizer.release();
         } catch (Throwable ignored) {}
         visualizer = null;
+        /* no more callbacks: the renderer must not keep the last level */
+        GLRenderer.setRecording(0f);
     }
 }

@@ -17,7 +17,9 @@ import android.service.voice.VoiceInteractionSession;
  */
 public class MongoVoiceInteractionSession extends VoiceInteractionSession {
 
-    /* the assist data and the screenshot arrive right after onShow: wait a moment for them */
+    /* The assist data and the screenshot arrive right after onShow: wait a moment for them so
+       the app opens with the screen context. When they arrive later, once the app is already
+       open, they are stored anyway (the question gets them too) instead of being dropped. */
     private static final long ASSIST_TIMEOUT_MS = 400;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -67,7 +69,7 @@ public class MongoVoiceInteractionSession extends VoiceInteractionSession {
             hold(state.getAssistStructure(), state.getAssistContent());
         }
         assistDone = true;
-        maybeLaunch();
+        lateOrLaunch();
     }
 
     /* Android 9 and older */
@@ -75,20 +77,27 @@ public class MongoVoiceInteractionSession extends VoiceInteractionSession {
     public void onHandleAssist(Bundle data, AssistStructure structure, AssistContent content) {
         hold(structure, content);
         assistDone = true;
-        maybeLaunch();
+        lateOrLaunch();
     }
 
     @Override
     public void onHandleScreenshot(Bitmap bitmap) {
         if (bitmap != null) screenshot = bitmap;
         screenshotDone = true;
-        maybeLaunch();
+        lateOrLaunch();
     }
 
     @Override
     public void onHide() {
         super.onHide();
         handler.removeCallbacks(launch);
+        /* a screenshot that never reached AssistContext is not used anywhere else */
+        if (screenshot != null) {
+            try {
+                screenshot.recycle();
+            } catch (Exception ignored) {}
+            screenshot = null;
+        }
     }
 
     private void readArgs(Bundle args) {
@@ -114,20 +123,49 @@ public class MongoVoiceInteractionSession extends VoiceInteractionSession {
         if (shown && assistDone && screenshotDone) openApp();
     }
 
+    /* The app is launched as soon as the data is there or the wait is over; data that arrives
+       after that still goes into AssistContext for the question the user is about to ask. */
+    private void lateOrLaunch() {
+        boolean alreadyLaunched = launched;
+        maybeLaunch();
+        if (alreadyLaunched) publish();
+    }
+
+    /* Puts the assist data and the screenshot stored so far into AssistContext; the screenshot
+       is compressed to a file there, so the bitmap can be recycled. */
+    private void publish() {
+        try {
+            Context ctx = getContext();
+            if (ctx == null) return;
+            if (structure != null || content != null) {
+                AssistContext.store(ctx, structure, content);
+            }
+            if (screenshot != null) {
+                Bitmap shot = screenshot;
+                screenshot = null;
+                AssistContext.storeScreenshot(ctx, shot);
+                shot.recycle();
+            }
+        } catch (Exception e) {
+            android.util.Log.i("MongoIA", "assist data store failed: " + e);
+        }
+    }
+
     private void openApp() {
         if (launched) return;
         launched = true;
         handler.removeCallbacks(launch);
         try {
             Context ctx = getContext();
-            if (structure != null || content != null) {
-                AssistContext.store(ctx, structure, content);
-            }
-            if (screenshot != null) AssistContext.storeScreenshot(ctx, screenshot);
+            AssistContext.reset();
+            publish();
 
             Intent intent = new Intent(ctx, MainActivity.class);
             intent.setAction(Intent.ACTION_ASSIST);
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            /* the assist data of this invocation is already in AssistContext: the activity
+               must not clear it when the intent carries none */
+            intent.putExtra(AssistContext.EXTRA_ALREADY_STORED, true);
             startAssistantActivity(intent);
         } catch (Exception e) {
             android.util.Log.i("MongoIA", "assistant session launch failed: " + e);

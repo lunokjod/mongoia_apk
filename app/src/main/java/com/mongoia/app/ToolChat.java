@@ -99,6 +99,12 @@ public final class ToolChat {
                 return ctx.getString(R.string.tc_web_fetch);
             case "show_image":
                 return ctx.getString(R.string.tc_show_image);
+            case "show_formula":
+                return ctx.getString(R.string.tc_show_formula);
+            case "write_file":
+                return ctx.getString(R.string.tc_write_file);
+            case "show_file":
+                return ctx.getString(R.string.tc_show_file);
             case "list_sessions":
                 return ctx.getString(R.string.tc_list_sessions);
             case "read_session":
@@ -107,6 +113,15 @@ public final class ToolChat {
                 return ctx.getString(R.string.tc_search_sessions, cut(a.optString("query")));
             case "delete_session":
                 return ctx.getString(R.string.tc_delete_session);
+            case "set_todo_list":
+                return ctx.getString(R.string.tc_set_todo_list);
+            case "update_todo_list":
+                return ctx.getString(R.string.tc_update_todo_list);
+            case "ask_user": {
+                String q = cut(a.optString("question"));
+                return q.isEmpty() ? ctx.getString(R.string.tc_ask_user)
+                        : ctx.getString(R.string.tc_ask_user_q, q);
+            }
             default:
                 return ctx.getString(R.string.tc_other);
         }

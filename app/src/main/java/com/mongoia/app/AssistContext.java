@@ -13,20 +13,38 @@ import java.util.LinkedHashSet;
 /**
  * What the assistant sees when it is invoked (ACTION_ASSIST or a voice interaction session):
  * the app on screen, the texts it was showing and a screenshot of it. The description is sent
- * with the next question to the model and then cleared, so it is not repeated later.
+ * with the next question to the model and then cleared, so it is not repeated later. Every
+ * invocation calls {@link #reset()} first, so a question asked after an invocation that carried
+ * no assist data never gets the screen of an older one, and {@link #takeDescription()} drops
+ * the data once it is older than {@link #MAX_AGE_MS}.
  */
 public final class AssistContext {
 
     /* Intent/assist extras carrying the data of the screen (not public in the SDK) */
     public static final String EXTRA_ASSIST_STRUCTURE = "android.intent.extra.ASSIST_STRUCTURE";
     public static final String EXTRA_ASSIST_CONTENT = "android.intent.extra.ASSIST_CONTENT";
+    /* Put by MongoVoiceInteractionSession on the ACTION_ASSIST intent it launches when the
+       screen of this invocation is already stored here (so the activity keeps it) */
+    public static final String EXTRA_ALREADY_STORED = "com.mongoia.app.extra.ASSIST_ALREADY_STORED";
 
     private static final int MAX_CHARS = 1500;
+    /* the screen of an invocation is only useful for a moment: after this the app on screen
+       has usually changed, so the data is dropped instead of riding on a later question */
+    private static final long MAX_AGE_MS = 2 * 60 * 1000;
 
     private static String description = "";
-    private static String screenshot = "";
+    private static File screenshot;
+    private static long storedAt;
 
     private AssistContext() {}
+
+    /* A new invocation starts from scratch: data of a previous one must never be attached to
+       the question of this one when the system sends no assist data. */
+    public static synchronized void reset() {
+        description = "";
+        screenshot = null;
+        storedAt = 0;
+    }
 
     public static synchronized void store(Context ctx, AssistStructure structure, AssistContent content) {
         StringBuilder sb = new StringBuilder();
@@ -62,7 +80,8 @@ public final class AssistContext {
         }
 
         description = sb.length() > MAX_CHARS ? sb.substring(0, MAX_CHARS) + "…" : sb.toString();
-        screenshot = "";
+        /* the screenshot of this invocation is kept: the structure may arrive after it */
+        storedAt = android.os.SystemClock.elapsedRealtime();
     }
 
     public static synchronized void storeScreenshot(Context ctx, Bitmap bitmap) {
@@ -72,19 +91,27 @@ public final class AssistContext {
             try (FileOutputStream os = new FileOutputStream(file)) {
                 bitmap.compress(Bitmap.CompressFormat.PNG, 100, os);
             }
-            screenshot = file.getAbsolutePath();
+            screenshot = file;
+            storedAt = android.os.SystemClock.elapsedRealtime();
         } catch (Exception e) {
             android.util.Log.i("MongoIA", "assist screenshot failed: " + e);
         }
     }
 
-    /** Text to attach to the next question; consumed once. */
+    /** Text to attach to the next question; consumed once, and only while it is fresh. */
     public static synchronized String takeDescription() {
         String text = description;
-        String shot = screenshot;
+        File shot = screenshot;
+        long at = storedAt;
         description = "";
-        screenshot = "";
-        if (!shot.isEmpty()) text = text.isEmpty() ? "screenshot " + shot : text + " | screenshot " + shot;
+        screenshot = null;
+        storedAt = 0;
+        if (at == 0 || android.os.SystemClock.elapsedRealtime() - at > MAX_AGE_MS) return "";
+        /* the screenshot may have been evicted from the cache in the meantime */
+        if (shot != null && shot.isFile()) {
+            String path = shot.getAbsolutePath();
+            text = text.isEmpty() ? "screenshot " + path : text + " | screenshot " + path;
+        }
         return text;
     }
 

@@ -4,7 +4,7 @@ plugins {
 
 /* versionName is the only source of truth (see .github/copilot-instructions.md);
    versionCode follows it: 2.3.4 -> 20304 */
-def appVersionName = "2.4.27"
+def appVersionName = "2.15.2"
 def appVersionParts = appVersionName.tokenize(".").collect { it as int }
 def appVersionCode = appVersionParts[0] * 10000 + appVersionParts[1] * 100 + appVersionParts[2]
 
@@ -18,6 +18,7 @@ android {
         targetSdk 34
         versionCode appVersionCode
         versionName appVersionName
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         ndk {
             abiFilters 'arm64-v8a', 'armeabi-v7a'
         }
@@ -49,4 +50,20 @@ android {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
+
+    testOptions {
+        /* android.jar is only a stub on the JVM: methods that are not replaced return defaults
+           instead of throwing, which is enough for the pure-logic unit tests */
+        unitTests.returnDefaultValues = true
+    }
+}
+
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+    /* the org.json classes inside android.jar are stubs on the JVM: the real implementation
+       is needed to test the sessions JSON handling */
+    testImplementation 'org.json:json:20231013'
+
+    androidTestImplementation 'androidx.test.ext:junit:1.1.5'
+    androidTestImplementation 'androidx.test:runner:1.5.2'
 }

@@ -13,22 +13,29 @@ import java.nio.charset.StandardCharsets;
 import java.text.Normalizer;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 
 /**
- * Chat sessions stored on disk (filesDir/sessions/<id>.json), one per app run.
+ * Chat sessions stored on disk (filesDir/sessions/<id>.json).
  * A session takes its title from the user's first message and keeps the time of
  * its first and last message, so the assistant can list, search and resume
  * previous conversations.
+ *
+ * The session in use is remembered in the preferences (`active_session`): it is resumed on
+ * the next start (app restart or update) with {@link #resumeLast}, and only Back starts a
+ * new conversation ({@link #reset(Context)}).
  */
 public final class Sessions {
 
     private static final String DIR = "sessions";
     private static final int MAX_SESSIONS = 100;
     private static final int TITLE_MAX = 60;
+    private static final String PREFS = "mongoia";
+    private static final String PREF_ACTIVE = "active_session";
 
     public static final class Session {
         public String id = "";
@@ -36,6 +43,9 @@ public final class Sessions {
         public long created;
         public long updated;
         public JSONArray messages = new JSONArray();
+        /* pending task list of this conversation: [{"text":…,"done":…}, …]; it lives and dies
+           with the session (a new session starts with no tasks and an old one brings its own) */
+        public JSONArray todo = new JSONArray();
         /* deleted while a request was still running: its commit must not write it back */
         boolean deleted;
     }
@@ -47,7 +57,7 @@ public final class Sessions {
 
     /* --------------------------- active session --------------------------- */
 
-    /** Session of this app run; it is not written to disk until the first message. */
+    /** Session in use; it is not written to disk until the first message. */
     public static synchronized Session active() {
         if (active == null) active = new Session();
         return active;
@@ -59,17 +69,61 @@ public final class Sessions {
         pendingResumeId = null;
     }
 
+    /** Starts a clean conversation (Back) and forgets the previous one for the next start. */
+    public static synchronized void reset(Context ctx) {
+        reset();
+        if (ctx != null) rememberActive(ctx, "");
+    }
+
+    /**
+     * Session to go on with when the app starts (restart or update): the one that was in use
+     * (remembered in the preferences), or an empty one when the user had pressed Back and the
+     * new conversation was not started yet. The first start after this was added (no stored
+     * id) picks the newest session on disk.
+     */
+    public static synchronized Session resumeLast(Context ctx) {
+        if (active != null) return active;
+        if (ctx != null) {
+            android.content.SharedPreferences prefs =
+                    ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            if (prefs.contains(PREF_ACTIVE)) {
+                String id = prefs.getString(PREF_ACTIVE, "");
+                Session s = id.isEmpty() ? null : find(ctx, id);
+                active = s != null ? s : new Session();
+                return active;
+            }
+            List<Session> all = all(ctx);
+            active = all.isEmpty() ? new Session() : all.get(0);
+            return active;
+        }
+        active = new Session();
+        return active;
+    }
+
+    /** Remembers the session in use, so the next start resumes it. Empty = a new session. */
+    private static void rememberActive(Context ctx, String id) {
+        if (ctx == null) return;
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putString(PREF_ACTIVE, id == null ? "" : id).apply();
+    }
+
+    /* test hook: drops the in-memory session, as a fresh process would */
+    static synchronized void forgetActive() {
+        active = null;
+        pendingResumeId = null;
+    }
+
     /**
      * Stores the turn in its session: date of the first message, date of the last one and the
      * file. The title is the one synthesized by the model (conversation_title) when it came
      * with the first answer; otherwise the first user message is used.
      */
-    public static void commit(Context ctx, Session s, JSONArray messages, String firstPrompt,
-                              String synthesizedTitle) {
+    public static synchronized void commit(Context ctx, Session s, JSONArray messages,
+                                           String firstPrompt, String synthesizedTitle) {
         if (s.deleted) return;
         long now = System.currentTimeMillis();
         if (s.id.isEmpty()) {
-            s.id = String.valueOf(now);
+            s.id = freeId(ctx, now);
             s.created = now;
         }
         s.messages = messages;
@@ -79,6 +133,26 @@ public final class Sessions {
         }
         s.updated = now;
         save(ctx, s);
+        rememberActive(ctx, s.id);
+    }
+
+    /*
+     * Session id = creation time. The file name is the id, so two sessions created in the same
+     * millisecond would overwrite each other: the time is bumped until the name is free (the
+     * session keeps its real `created` date).
+     */
+    private static String freeId(Context ctx, long now) {
+        return freeId(dir(ctx), now);
+    }
+
+    static String freeId(File dir, long now) {
+        long id = now;
+        File f = new File(dir, id + ".json");
+        while (f.exists()) {
+            id++;
+            f = new File(dir, id + ".json");
+        }
+        return String.valueOf(id);
     }
 
     /** true when the session in use is the given one. */
@@ -95,7 +169,20 @@ public final class Sessions {
         if (pendingResumeId == null) return;
         Session s = find(ctx, pendingResumeId);
         pendingResumeId = null;
-        if (s != null) active = s;
+        if (s != null) {
+            active = s;
+            rememberActive(ctx, s.id);
+        }
+    }
+
+    /**
+     * Writes the session in use again (its task list changed) when it already has a file; the
+     * dates are left as they were, so editing tasks does not reorder the sessions list. A
+     * session without a file yet is written by its next commit, which carries the tasks too.
+     */
+    public static synchronized void saveActive(Context ctx) {
+        if (ctx == null || active == null || active.id.isEmpty() || active.deleted) return;
+        save(ctx, active);
     }
 
     /* ------------------------------ storage ------------------------------ */
@@ -114,6 +201,7 @@ public final class Sessions {
             o.put("created", s.created);
             o.put("updated", s.updated);
             o.put("messages", s.messages);
+            o.put("todo", s.todo == null ? new JSONArray() : s.todo);
             File f = new File(dir(ctx), s.id + ".json");
             try (FileOutputStream fos = new FileOutputStream(f)) {
                 fos.write(o.toString().getBytes(StandardCharsets.UTF_8));
@@ -127,8 +215,35 @@ public final class Sessions {
     private static void prune(Context ctx) {
         File[] files = dir(ctx).listFiles((d, n) -> n.endsWith(".json"));
         if (files == null || files.length <= MAX_SESSIONS) return;
-        java.util.Arrays.sort(files, java.util.Comparator.comparingLong(File::lastModified));
+        /* the order is the `updated` time written inside each session: the file's lastModified
+           changes when the files are copied or restored, and ordering by it could delete the
+           newest conversations */
+        java.util.Arrays.sort(files, java.util.Comparator.comparingLong(Sessions::updatedOf));
         for (int i = 0; i < files.length - MAX_SESSIONS; i++) files[i].delete();
+    }
+
+    /*
+     * `updated` of a session file. Only the head of the file is read (the field is written
+     * right after id/title/created, before the messages), so pruning 100 sessions does not mean
+     * parsing 100 full transcripts; if it is not there the whole file is parsed, and the file
+     * time is the last resort.
+     */
+    static long updatedOf(File f) {
+        try (FileInputStream fis = new FileInputStream(f)) {
+            byte[] buf = new byte[4096];
+            int n = fis.read(buf);
+            if (n > 0) {
+                String head = new String(buf, 0, n, StandardCharsets.UTF_8);
+                java.util.regex.Matcher m = java.util.regex.Pattern
+                        .compile("\"updated\"\\s*:\\s*(\\d+)").matcher(head);
+                if (m.find()) return Long.parseLong(m.group(1));
+            }
+        } catch (Exception ignored) {}
+        try {
+            return new JSONObject(readText(f)).optLong("updated", f.lastModified());
+        } catch (Exception e) {
+            return f.lastModified();
+        }
     }
 
     /* java.nio.file.Files is API 26+ and the app supports API 24 */
@@ -157,6 +272,8 @@ public final class Sessions {
                 s.updated = o.optLong("updated", 0);
                 JSONArray msgs = o.optJSONArray("messages");
                 if (msgs != null) s.messages = msgs;
+                JSONArray todo = o.optJSONArray("todo");
+                if (todo != null) s.todo = todo;
                 out.add(s);
             } catch (Exception ignored) {
             }
@@ -173,6 +290,7 @@ public final class Sessions {
         if (ok && active != null && id.equals(active.id)) {
             active.deleted = true;
             active = null;
+            rememberActive(ctx, "");
         }
         if (id.equals(pendingResumeId)) pendingResumeId = null;
         return ok;
@@ -202,11 +320,11 @@ public final class Sessions {
         return new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(new Date(ms));
     }
 
-    private static String title(String prompt) {
+    static String title(String prompt) {
         return limit(prompt == null ? "" : prompt.replaceAll("\\s+", " ").trim());
     }
 
-    private static String limit(String t) {
+    static String limit(String t) {
         if (t.length() > TITLE_MAX) t = t.substring(0, TITLE_MAX - 1).trim() + "…";
         return t;
     }
@@ -268,24 +386,28 @@ public final class Sessions {
      * match is looked for in the normalised copy while a map keeps the source index of every
      * normalised character: the snippet is cut from the original text at the right place.
      */
-    private static int[] normalizedSpan(String text, String query) {
+    static int[] normalizedSpan(String text, String query) {
         if (query.isEmpty()) return null;
         StringBuilder sb = new StringBuilder(text.length());
-        int[] map = new int[text.length() * 2 + 2];
+        /* A character can normalise to more than two characters (some scripts, ligatures), so
+           the map grows on demand: with a fixed text.length() * 2 + 2 array the positions
+           after a long expansion were never recorded and the snippet was cut at the wrong
+           place. */
+        int[] map = new int[text.length() + 2];
         int n = 0;
         for (int i = 0; i < text.length(); i++) {
             String piece = norm(String.valueOf(text.charAt(i)));
-            for (int k = 0; k < piece.length(); k++) {
-                if (n < map.length) map[n] = i;
-                n++;
+            if (n + piece.length() > map.length) {
+                map = Arrays.copyOf(map, Math.max(map.length * 2, n + piece.length()));
             }
+            for (int k = 0; k < piece.length(); k++) map[n++] = i;
             sb.append(piece);
         }
         int at = sb.indexOf(query);
         if (at < 0) return null;
         int endNorm = at + query.length() - 1;
-        int startSrc = map[Math.min(at, map.length - 1)];
-        int endSrc = Math.min(text.length(), map[Math.min(endNorm, map.length - 1)] + 1);
+        int startSrc = map[at];
+        int endSrc = Math.min(text.length(), map[endNorm] + 1);
         return new int[]{startSrc, endSrc};
     }
 

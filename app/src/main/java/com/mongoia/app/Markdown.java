@@ -4,7 +4,6 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
-import android.text.style.BackgroundColorSpan;
 import android.text.style.ForegroundColorSpan;
 import android.text.style.RelativeSizeSpan;
 import android.text.style.StrikethroughSpan;
@@ -127,7 +126,7 @@ public final class Markdown {
         if (end > start) {
             out.setSpan(new TypefaceSpan("monospace"), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             out.setSpan(new ForegroundColorSpan(COL_CODE_FG), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            out.setSpan(new BackgroundColorSpan(COL_CODE_BG), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            out.setSpan(new FadeBgSpan(COL_CODE_BG), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
     }
 
