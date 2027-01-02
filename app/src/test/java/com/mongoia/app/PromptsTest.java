@@ -352,6 +352,27 @@ public class PromptsTest {
     }
 
     @Test
+    public void theGoogleTasksLayerShipsWithItsOwnInstructions() throws Exception {
+        String file = read("apps/com.google.android.apps.tasks.md");
+        Map<String, String> vars = new HashMap<>();
+        vars.put("app_name", "Tasks");
+        vars.put("package", "com.google.android.apps.tasks");
+        String filled = Prompts.fill(file, vars);
+        assertTrue(filled.contains("# Tasks (com.google.android.apps.tasks)"));
+        assertFalse(filled.contains("{{"));
+        /* the facts that make it usable: the create sheet, the auto-save on leaving a task, the
+           completed section and the actions that change real data without asking */
+        assertTrue(filled.contains("add_task_title"));
+        assertTrue(filled.contains("add_task_done"));
+        assertTrue(filled.contains("tasks_item_completed_check"));
+        assertTrue(filled.contains("Completed (N)"));
+        assertTrue(filled.contains("Default list can't be deleted"));
+        assertTrue(filled.contains("Delete all completed tasks"));
+        assertTrue("unknown placeholders in the app layer: " + placeholders(file),
+                vars.keySet().containsAll(placeholders(file)));
+    }
+
+    @Test
     public void everyAppLayerFileIsAnonymised() throws Exception {
         /* a skill is written from what the phone shows, but the data seen there (names, numbers,
            addresses, accounts) must never be copied into the file: only the shape of it */
