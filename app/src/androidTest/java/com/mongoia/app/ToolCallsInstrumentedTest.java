@@ -655,13 +655,17 @@ public class ToolCallsInstrumentedTest {
 
     @Test
     public void castToolsAnswerWhenNoChromecastIsConnected() {
-        /* without a session the tools say so (or the Cast SDK is unavailable: never a crash) */
+        /* without a session the tools say so; with one they act on it (the SDK rejoins a
+           receiver that is still running); either way they answer and never crash */
         String status = call("cast_status", "{}");
         assertNotNull(status);
         assertTrue(status, status.startsWith("No Chromecast is connected")
                 || status.startsWith("Connected to ") || status.startsWith("Error running cast_status"));
         String pause = call("cast_control", "{\"action\":\"pause\"}");
         assertTrue(pause, pause.startsWith("No Chromecast is connected")
+                || pause.startsWith("Paused the playback")
+                || pause.startsWith("Nothing is loaded")
+                || pause.startsWith("The Chromecast did not answer")
                 || pause.startsWith("Error running cast_control"));
         String disconnect = call("cast_disconnect", "{}");
         assertTrue(disconnect, disconnect.startsWith("No Chromecast is connected")
@@ -687,6 +691,16 @@ public class ToolCallsInstrumentedTest {
         assertEquals("application/x-mpegURL", CastController.contentTypeOf("https://x.test/live.m3u8"));
         assertEquals("image/jpeg", CastController.contentTypeOf("https://x.test/photo.jpg"));
         assertEquals("video/mp4", CastController.contentTypeOf("https://x.test/clip"));
+    }
+
+    @Test
+    public void castTitlesComeFromTheRouteDescription() {
+        assertEquals("MongoIA prova", CastController.castingTitle("Casting: MongoIA prova"));
+        assertEquals("Una peli", CastController.castingTitle("Transmitiendo: Una peli"));
+        assertNull(CastController.castingTitle("Chromecast Ultra"));
+        assertNull(CastController.castingTitle("Default Media Receiver"));
+        assertNull(CastController.castingTitle("Casting: "));
+        assertNull(CastController.castingTitle(null));
     }
 
     @Test

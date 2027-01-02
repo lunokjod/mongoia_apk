@@ -251,16 +251,19 @@ public final class PhoneTools {
         add(new Tool("cast_connect",
                 "Connect to a Chromecast device (the name comes from cast_list; a part of the name "
                         + "is enough). Once connected, cast_play sends media to it and cast_control "
-                        + "drives the playback.",
+                        + "drives the playback. If another app is casting to the device the tool "
+                        + "refuses and says what is playing: ask the user before taking the device "
+                        + "over, and then call it again with force.",
                 "cast chromecast connect connectar enllacar enllaçar emparellar tv televisio televisió "
                         + "pantalla connect to device",
                 """
-                {"type":"object","properties":{"device":{"type":"string","description":"Name of the Chromecast device as shown by cast_list."}},"required":["device"]}
+                {"type":"object","properties":{"device":{"type":"string","description":"Name of the Chromecast device as shown by cast_list."},"force":{"type":"boolean","description":"Take the device over even if another app is casting to it (that stops its playback). Only when the user confirms."}},"required":["device"]}
                 """,
                 PhoneTools::castConnect));
 
         add(new Tool("cast_disconnect",
-                "Disconnect from the Chromecast; what was playing on the television stops.",
+                "Disconnect from the Chromecast; what was playing on the television carries on "
+                        + "(use cast_control stop to stop it).",
                 "cast chromecast desconnectar disconnect desenllacar tallar aturar sortir",
                 """
                 {"type":"object","properties":{}}
@@ -1473,7 +1476,7 @@ public final class PhoneTools {
     private static String castConnect(Context ctx, JSONObject args) throws Exception {
         String device = args.optString("device", "").trim();
         if (device.isEmpty()) return "Error: the device name is required (use cast_list to see them).";
-        return CastController.connect(ctx, device);
+        return CastController.connect(ctx, device, args.optBoolean("force", false));
     }
 
     private static String castDisconnect(Context ctx, JSONObject args) throws Exception {

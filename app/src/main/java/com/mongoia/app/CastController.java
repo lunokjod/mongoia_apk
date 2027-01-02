@@ -46,8 +46,15 @@ final class CastController {
     private static final long CONNECT_WAIT_MS = 7000;
     /* how long a command (play, pause, seek...) waits for the receiver to answer */
     private static final long COMMAND_WAIT_MS = 8000;
+    /* how long the Cast SDK is given to rejoin a receiver that is still running (it keeps
+       playing after MongoIA is closed, so it is usually ours and must not be taken over) */
+    private static final long REJOIN_WAIT_MS = 3000;
     /* a task posted to the main thread is a plain SDK call: it must answer at once */
     private static final long MAIN_WAIT_MS = 5000;
+
+    /* shared preferences: the title of the media MongoIA cast last */
+    private static final String PREFS = "cast";
+    private static final String KEY_LAST = "last_cast";
 
     private static final String NOT_CONNECTED =
             "No Chromecast is connected. Use cast_list to see the devices and cast_connect to "
@@ -85,7 +92,7 @@ final class CastController {
     }
 
     /** cast_connect: connects to the device whose name matches (a part of it is enough). */
-    static String connect(Context ctx, String wanted) throws Exception {
+    static String connect(Context ctx, String wanted, boolean force) throws Exception {
         CastContext cc = castContext(ctx);
         MediaRouter router = router(ctx);
         MediaRouter.Callback callback = watching();
@@ -107,6 +114,19 @@ final class CastController {
             String connected = connectedDevice(ctx);
             if (name.equalsIgnoreCase(String.valueOf(connected))) {
                 return "Already connected to " + name + ".";
+            }
+            String playing = castingTitle(devices.get(index).description);
+            /* what may be playing is what MongoIA itself sent before (the receiver keeps running
+               when the app goes away): taking it back interrupts nothing, so only a media that
+               is not ours stops the connection */
+            if (playing != null && !ours(ctx, playing)) {
+                if (awaitSession(ctx, REJOIN_WAIT_MS)) return "Connected to " + name + ".";
+                if (!force) {
+                    return name + " is already playing '" + playing + "', which MongoIA did not "
+                            + "cast. Connecting to it replaces the app that is casting and stops "
+                            + "that playback. Ask the user whether to take the device over; if so, "
+                            + "call cast_connect again with force=true.";
+                }
             }
             /* the plain MediaRouter selection first (what the Cast button does)... */
             int position = index;
@@ -139,16 +159,18 @@ final class CastController {
         }
     }
 
-    /** cast_disconnect: ends the session (what was playing on the television stops). */
+    /** cast_disconnect: leaves the device (what was playing carries on, use cast_control stop). */
     static String disconnect(Context ctx) throws Exception {
         String name = connectedDevice(ctx);
         if (name == null) return "No Chromecast is connected.";
         CastContext cc = castContext(ctx);
         onMain(() -> {
-            cc.getSessionManager().endCurrentSession(true);
+            /* false: the receiver application is left running, so the playback is not cut */
+            cc.getSessionManager().endCurrentSession(false);
             return null;
         });
-        return "Disconnected from " + name + ".";
+        return "Disconnected from " + name + "; what was playing carries on. Use cast_control "
+                + "stop to stop it.";
     }
 
     /** cast_play: sends a media URL to the connected device. */
@@ -183,6 +205,7 @@ final class CastController {
         if (pending == null) return NOT_CONNECTED;
         String failure = command(pending);
         if (failure != null) return failure;
+        remember(ctx, shown.isEmpty() ? clean : shown);
         return "Playing " + (shown.isEmpty() ? clean : shown) + " on " + device + " (" + type + ").";
     }
 
@@ -474,6 +497,36 @@ final class CastController {
     static double volumeFraction(double percent) {
         if (Double.isNaN(percent)) return 0d;
         return Math.max(0d, Math.min(100d, percent)) / 100d;
+    }
+
+    /* the Cast provider describes a device that is playing something as "Casting: <title>"
+       (in the language of the phone) and with the model or the receiver app name when it is
+       idle; returns the title, or null when nothing seems to be playing */
+    static String castingTitle(String description) {
+        if (description == null) return null;
+        int cut = description.indexOf(':');
+        if (cut <= 0) return null;
+        String rest = description.substring(cut + 1).trim();
+        return rest.isEmpty() ? null : rest;
+    }
+
+    /* the title of the media MongoIA cast last: the Cast provider describes the device as
+       "Casting: <title>", which is how a media that is not ours is told apart */
+    private static void remember(Context ctx, String title) {
+        try {
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                    .putString(KEY_LAST, title).apply();
+        } catch (Exception ignored) {}
+    }
+
+    private static boolean ours(Context ctx, String playing) {
+        try {
+            String last = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    .getString(KEY_LAST, "");
+            return last != null && !last.isEmpty() && last.equalsIgnoreCase(playing);
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     /* the Default Media Receiver needs the MIME type: guessed from the URL extension */

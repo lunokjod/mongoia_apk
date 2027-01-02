@@ -299,11 +299,24 @@ A stack of **horizontal spectrum lines** with GL post-processing. Everything liv
   (`CastMediaControlIntent.DEFAULT_MEDIA_RECEIVER_APPLICATION_ID`) and ends the receiver app when the app
   stops casting.
 - Six tools in `CastController` (all in `PhoneTools`/`ToolChat`): `cast_list` (devices on the network with
-  their name and description, and which one is connected), `cast_connect(device)` (a part of the name is
-  enough), `cast_disconnect`, `cast_play(url, title?, content_type?)` (**https only**, the app refuses
-  cleartext traffic), `cast_control(action, value?)` (`play`, `pause`, `stop`, `mute`, `unmute`, `seek`
-  in seconds, `volume` in 0-100) and `cast_status` (device, volume **and mute**, player state, title and
-  position/duration).
+  their name and description, and which one is connected), `cast_connect(device, force?)` (a part of the
+  name is enough), `cast_disconnect`, `cast_play(url, title?, content_type?)` (**https only**, the app
+  refuses cleartext traffic), `cast_control(action, value?)` (`play`, `pause`, `stop`, `mute`, `unmute`,
+  `seek` in seconds, `volume` in 0-100) and `cast_status` (device, volume **and mute**, player state, title
+  and position/duration).
+- **Nothing that is playing is cut by connecting or letting go.** `cast_disconnect` calls
+  `endCurrentSession(false)` and `CastOptionsProvider` sets `setStopReceiverApplicationWhenEndingSession(false)`,
+  so the receiver application (and the media) keeps running: the media carries on after the phone app is
+  closed, and `cast_connect` from a later run rejoins the same receiver and drives it (verified on the Redmi:
+  the song kept playing at 0:10 → 0:13 across a disconnect plus a new process). `cast_control stop` is what
+  stops it.
+- **A device that is casting from another app is not taken over silently.** The Cast provider describes a
+  route that is playing something as `Casting: <title>` (in the language of the phone), while an idle one
+  shows the model (`Chromecast Ultra`) or the receiver app (`Default Media Receiver`); `castingTitle()` reads
+  the title off that description. `cast_play` remembers the title it sent (`shared_prefs/cast.xml`,
+  `last_cast`): when the description shows a title that is not that one, `cast_connect` **refuses** and says
+  what is playing, so the model can ask the user first; only `force: true` takes the device over, which
+  replaces the receiver app and stops that playback (a film from Google TV, for instance).
 - **The Cast SDK only answers on the main thread**: `CastContext.getSharedInstance`, `getMergedSelector`,
   `MediaRouter.*`, `SessionManager.*`, `CastSession.isConnected()`, `CastSession.*` and `RemoteMediaClient.*`
   all throw `IllegalStateException: Must be called from the main thread` anywhere else, while the tools run

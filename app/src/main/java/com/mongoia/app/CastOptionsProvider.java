@@ -23,7 +23,10 @@ public class CastOptionsProvider implements OptionsProvider {
         return new CastOptions.Builder()
                 .setReceiverApplicationId(
                         CastMediaControlIntent.DEFAULT_MEDIA_RECEIVER_APPLICATION_ID)
-                .setStopReceiverApplicationWhenEndingSession(true)
+                /* the receiver is left running when MongoIA lets go of the device: what is
+                   playing on the television carries on (cast_disconnect says so, cast_control
+                   stop stops it) */
+                .setStopReceiverApplicationWhenEndingSession(false)
                 .build();
     }
 
