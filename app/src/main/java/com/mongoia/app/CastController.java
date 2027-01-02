@@ -52,9 +52,12 @@ final class CastController {
     /* a task posted to the main thread is a plain SDK call: it must answer at once */
     private static final long MAIN_WAIT_MS = 5000;
 
-    /* shared preferences: the title of the media MongoIA cast last */
+    /* shared preferences: the title of the media MongoIA cast last and the model name that
+       the Cast provider uses to describe the device while nothing is running on it */
     private static final String PREFS = "cast";
     private static final String KEY_LAST = "last_cast";
+    private static final String KEY_MODEL = "model_";
+    private static final String IDLE_RECEIVER = "Default Media Receiver";
 
     private static final String NOT_CONNECTED =
             "No Chromecast is connected. Use cast_list to see the devices and cast_connect to "
@@ -113,19 +116,20 @@ final class CastController {
             String name = devices.get(index).name;
             String connected = connectedDevice(ctx);
             if (name.equalsIgnoreCase(String.valueOf(connected))) {
+                rememberModel(ctx, name);
                 return "Already connected to " + name + ".";
             }
-            String playing = castingTitle(devices.get(index).description);
+            String busy = busyWith(devices.get(index).description, deviceModel(ctx, name));
             /* what may be playing is what MongoIA itself sent before (the receiver keeps running
-               when the app goes away): taking it back interrupts nothing, so only a media that
+               when the app goes away): taking it back interrupts nothing, so only something that
                is not ours stops the connection */
-            if (playing != null && !ours(ctx, playing)) {
+            if (busy != null && !ours(ctx, busy)) {
                 if (awaitSession(ctx, REJOIN_WAIT_MS)) return "Connected to " + name + ".";
                 if (!force) {
-                    return name + " is already playing '" + playing + "', which MongoIA did not "
-                            + "cast. Connecting to it replaces the app that is casting and stops "
-                            + "that playback. Ask the user whether to take the device over; if so, "
-                            + "call cast_connect again with force=true.";
+                    return name + " is in use: " + busy + ". Connecting MongoIA replaces the app "
+                            + "that is running there and cuts what it is playing. Ask the user "
+                            + "whether to take the device over; if so, call cast_connect again "
+                            + "with force=true.";
                 }
             }
             /* the plain MediaRouter selection first (what the Cast button does)... */
@@ -135,7 +139,10 @@ final class CastController {
                 if (route != null) router.selectRoute(route);
                 return null;
             });
-            if (awaitSession(ctx, CONNECT_WAIT_MS)) return "Connected to " + name + ".";
+            if (awaitSession(ctx, CONNECT_WAIT_MS)) {
+                rememberModel(ctx, name);
+                return "Connected to " + name + ".";
+            }
             /* ...and if the Cast service does not pick it up, the same session start the Cast
                dialog performs, which goes by the route id */
             boolean started = onMain(() -> {
@@ -148,7 +155,10 @@ final class CastController {
                 cc.getSessionManager().startSession(intent);
                 return true;
             });
-            if (started && awaitSession(ctx, CONNECT_WAIT_MS)) return "Connected to " + name + ".";
+            if (started && awaitSession(ctx, CONNECT_WAIT_MS)) {
+                rememberModel(ctx, name);
+                return "Connected to " + name + ".";
+            }
             return "Could not connect to " + name + ". Check that it is on and on the same "
                     + "Wi-Fi network.";
         } finally {
@@ -499,9 +509,50 @@ final class CastController {
         return Math.max(0d, Math.min(100d, percent)) / 100d;
     }
 
-    /* the Cast provider describes a device that is playing something as "Casting: <title>"
-       (in the language of the phone) and with the model or the receiver app name when it is
-       idle; returns the title, or null when nothing seems to be playing */
+    /* what the device is doing, read off the description the Cast provider gives its route:
+       "Chromecast Ultra" (the model) while nothing runs on it, "Casting: <title>" while a media
+       plays and the name of the running app otherwise ("YouTube", "Google TV"). Returns null
+       when the device is free (the model, or our own Default Media Receiver with nothing
+       playing) and the title or the app name that is using it otherwise. */
+    static String busyWith(String description, String model) {
+        if (description == null) return null;
+        String d = description.trim();
+        if (d.isEmpty() || d.equalsIgnoreCase(IDLE_RECEIVER)) return null;
+        if (model != null && !model.isEmpty()) {
+            if (d.equalsIgnoreCase(model)) return null;
+        } else if (d.toLowerCase(Locale.ROOT).contains("chromecast")) {
+            return null;
+        }
+        String title = castingTitle(d);
+        return title != null ? title : d;
+    }
+
+    /* the model name the provider describes an idle device with, learnt from the first
+       session (CastDevice.getModelName()) */
+    private static String deviceModel(Context ctx, String device) {
+        try {
+            String model = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    .getString(KEY_MODEL + device, "");
+            return model == null ? "" : model;
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private static void rememberModel(Context ctx, String device) {
+        try {
+            if (!deviceModel(ctx, device).isEmpty()) return;
+            String model = onMain(() -> {
+                CastSession session = sessionOnMain(ctx);
+                return session == null ? null : session.getCastDevice().getModelName();
+            });
+            if (model == null || model.isEmpty()) return;
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                    .putString(KEY_MODEL + device, model).apply();
+        } catch (Exception ignored) {}
+    }
+
+    /* the "Casting: <title>" part of a route description, or null */
     static String castingTitle(String description) {
         if (description == null) return null;
         int cut = description.indexOf(':');

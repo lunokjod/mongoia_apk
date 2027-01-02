@@ -310,13 +310,15 @@ A stack of **horizontal spectrum lines** with GL post-processing. Everything liv
   closed, and `cast_connect` from a later run rejoins the same receiver and drives it (verified on the Redmi:
   the song kept playing at 0:10 → 0:13 across a disconnect plus a new process). `cast_control stop` is what
   stops it.
-- **A device that is casting from another app is not taken over silently.** The Cast provider describes a
-  route that is playing something as `Casting: <title>` (in the language of the phone), while an idle one
-  shows the model (`Chromecast Ultra`) or the receiver app (`Default Media Receiver`); `castingTitle()` reads
-  the title off that description. `cast_play` remembers the title it sent (`shared_prefs/cast.xml`,
-  `last_cast`): when the description shows a title that is not that one, `cast_connect` **refuses** and says
-  what is playing, so the model can ask the user first; only `force: true` takes the device over, which
-  replaces the receiver app and stops that playback (a film from Google TV, for instance).
+- **A device that is running something is not taken over silently.** The Cast provider describes its route
+  with the **model name** while nothing runs on the device (`Chromecast Ultra`), with `Casting: <title>`
+  while a media plays, and with the **name of the running app** otherwise (`YouTube`, `Google TV`,
+  `Default Media Receiver`). `busyWith(description, model)` turns that into "free" (the model, or our own
+  receiver with nothing playing) or into what is using it; the model is learnt from `CastDevice.getModelName()`
+  on the first session and kept in `shared_prefs/cast.xml` (`model_<device>`). `cast_play` remembers the title
+  it sent (`last_cast`): when the device is busy with something that is not that title, `cast_connect`
+  **refuses** and says what is using it, so the model asks the user first; only `force: true` takes the device
+  over, which replaces the running app and cuts its playback.
 - **The Cast SDK only answers on the main thread**: `CastContext.getSharedInstance`, `getMergedSelector`,
   `MediaRouter.*`, `SessionManager.*`, `CastSession.isConnected()`, `CastSession.*` and `RemoteMediaClient.*`
   all throw `IllegalStateException: Must be called from the main thread` anywhere else, while the tools run

@@ -704,6 +704,21 @@ public class ToolCallsInstrumentedTest {
     }
 
     @Test
+    public void castDeviceIdleOrBusyComesFromTheRouteDescription() {
+        /* the model name means nothing is running on the device */
+        assertNull(CastController.busyWith("Chromecast Ultra", "Chromecast Ultra"));
+        assertNull(CastController.busyWith("Chromecast Ultra", ""));
+        /* our own receiver with nothing playing is free to be taken back */
+        assertNull(CastController.busyWith("Default Media Receiver", "Chromecast Ultra"));
+        /* a media being played, ours or not, and the name of a running app are busy */
+        assertEquals("MongoIA prova", CastController.busyWith("Casting: MongoIA prova", "Chromecast Ultra"));
+        assertEquals("YouTube", CastController.busyWith("YouTube", "Chromecast Ultra"));
+        assertEquals("Google TV", CastController.busyWith("Google TV", "Chromecast Ultra"));
+        assertNull(CastController.busyWith(null, "Chromecast Ultra"));
+        assertNull(CastController.busyWith("  ", "Chromecast Ultra"));
+    }
+
+    @Test
     public void castVolumesComeAsPercentages() {
         assertEquals(0.3d, CastController.volumeFraction(30), 0.0001d);
         assertEquals(1d, CastController.volumeFraction(100), 0.0001d);
