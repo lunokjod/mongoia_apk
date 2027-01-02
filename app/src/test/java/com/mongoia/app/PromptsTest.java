@@ -393,6 +393,27 @@ public class PromptsTest {
     }
 
     @Test
+    public void theGoogleKeepLayerShipsWithItsOwnInstructions() throws Exception {
+        String file = read("apps/com.google.android.keep.md");
+        Map<String, String> vars = new HashMap<>();
+        vars.put("app_name", "Keep");
+        vars.put("package", "com.google.android.keep");
+        String filled = Prompts.fill(file, vars);
+        assertTrue(filled.contains("# Keep (com.google.android.keep)"));
+        assertFalse(filled.contains("{{"));
+        /* the facts that make it usable: the note card description, the create speed dial, the
+           editor that autosaves, the selection toolbar and the destructive entries */
+        assertTrue(filled.contains("browse_text_note"));
+        assertTrue(filled.contains("speed_dial_create_close_button"));
+        assertTrue(filled.contains("edit_note_text"));
+        assertTrue(filled.contains("menu_change_labels"));
+        assertTrue(filled.contains("Empty Trash"));
+        assertTrue(filled.contains("Notes in Trash are deleted after 7 days"));
+        assertTrue("unknown placeholders in the app layer: " + placeholders(file),
+                vars.keySet().containsAll(placeholders(file)));
+    }
+
+    @Test
     public void everyAppLayerFileIsAnonymised() throws Exception {
         /* a skill is written from what the phone shows, but the data seen there (names, numbers,
            addresses, accounts) must never be copied into the file: only the shape of it */
