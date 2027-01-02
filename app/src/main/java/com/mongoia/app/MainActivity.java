@@ -2576,7 +2576,16 @@ public class MainActivity extends Activity {
             return;
         }
         /* created once and kept: creating it per press cold-starts the recognition service */
-        if (recognizer == null) recognizer = SpeechRecognizer.createSpeechRecognizer(this);
+        if (recognizer == null) {
+            android.content.ComponentName alternative = alternativeRecognizer();
+            recognizer = alternative == null
+                    ? SpeechRecognizer.createSpeechRecognizer(this)
+                    : SpeechRecognizer.createSpeechRecognizer(this, alternative);
+            if (alternative != null) {
+                android.util.Log.i("MongoIA", "stt recognizer: " + alternative.flattenToShortString()
+                        + " (the system default is MongoIA's own, which cannot recognize)");
+            }
+        }
 
         recognizer.setRecognitionListener(new android.speech.RecognitionListener() {
             @Override public void onReadyForSpeech(android.os.Bundle params) {}
@@ -2676,6 +2685,29 @@ public class MainActivity extends Activity {
             recognizer = null;
         }
         endListening();
+    }
+
+    /*
+     * The system recognizer may be MongoIA's own MongoRecognitionService: becoming the digital
+     * assistant writes it into Settings.Secure.VOICE_RECOGNITION_SERVICE and SpeechRecognizer
+     * then answers ERROR_INSUFFICIENT_PERMISSIONS on every press (seen on the Mi A3, Android 11).
+     * In that case the installed real recognizer is bound explicitly.
+     */
+    private android.content.ComponentName alternativeRecognizer() {
+        String current = android.provider.Settings.Secure.getString(
+                getContentResolver(), "voice_recognition_service");
+        if (current == null || !current.startsWith(getPackageName() + "/")) return null;
+        java.util.List<android.content.pm.ResolveInfo> services = getPackageManager()
+                .queryIntentServices(new android.content.Intent(
+                        android.speech.RecognitionService.SERVICE_INTERFACE), 0);
+        java.util.List<String> installed = new java.util.ArrayList<>();
+        for (android.content.pm.ResolveInfo ri : services) {
+            if (ri.serviceInfo == null || !ri.serviceInfo.enabled) continue;
+            installed.add(new android.content.ComponentName(ri.serviceInfo.packageName,
+                    ri.serviceInfo.name).flattenToString());
+        }
+        String pick = MongoRecognitionService.pickRecognizer(current, installed, getPackageName());
+        return pick == null ? null : android.content.ComponentName.unflattenFromString(pick);
     }
 
     /* Which speech recognition service the system uses (readable with `adb logcat -s MongoIA`) */
