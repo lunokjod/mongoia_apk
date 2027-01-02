@@ -332,6 +332,26 @@ public class PromptsTest {
     }
 
     @Test
+    public void theSyncthingForkLayerShipsWithItsOwnInstructions() throws Exception {
+        String file = read("apps/com.github.catfriend1.syncthingandroid.md");
+        Map<String, String> vars = new HashMap<>();
+        vars.put("app_name", "Syncthing-Fork");
+        vars.put("package", "com.github.catfriend1.syncthingandroid");
+        String filled = Prompts.fill(file, vars);
+        assertTrue(filled.contains("# Syncthing-Fork (com.github.catfriend1.syncthingandroid)"));
+        assertFalse(filled.contains("{{"));
+        /* the facts that make it usable: the three tabs share one ViewPager, the status block,
+           the drawer entries that are disabled while stopped and the actions to never press */
+        assertTrue(filled.contains("ViewPager"));
+        assertTrue(filled.contains("FORCE STOP"));
+        assertTrue(filled.contains("Show device ID"));
+        assertTrue(filled.contains("Discard your changes?"));
+        assertTrue(filled.contains("Reset Database"));
+        assertTrue("unknown placeholders in the app layer: " + placeholders(file),
+                vars.keySet().containsAll(placeholders(file)));
+    }
+
+    @Test
     public void everyAppLayerFileIsAnonymised() throws Exception {
         /* a skill is written from what the phone shows, but the data seen there (names, numbers,
            addresses, accounts) must never be copied into the file: only the shape of it */
