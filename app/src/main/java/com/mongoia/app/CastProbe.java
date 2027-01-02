@@ -54,6 +54,7 @@ final class CastProbe {
         String state = "";
         long positionMs;
         long durationMs;
+        long mediaSessionId;
         double volume = -1d;
         boolean muted;
         boolean idle = true;
@@ -74,38 +75,119 @@ final class CastProbe {
         }
     }
 
+    private static final class Conn {
+        SSLSocket socket;
+        OutputStream out;
+        DataInputStream in;
+        Info info;
+    }
+
     /** Reads the device at the given address; null when it does not answer. */
     static Info read(String host) {
+        Conn c = open(host);
+        if (c == null) return null;
+        try {
+            return c.info;
+        } finally {
+            close(c);
+        }
+    }
+
+    /* connects, reads the running application and its media, and leaves the socket ready to
+       send a command */
+    private static Conn open(String host) {
         if (host == null || host.trim().isEmpty()) return null;
-        SSLSocket socket = null;
+        Conn c = new Conn();
         try {
             SSLContext ctx = SSLContext.getInstance("TLS");
             ctx.init(null, new TrustManager[]{TRUST_ANY}, new java.security.SecureRandom());
-            socket = (SSLSocket) ctx.getSocketFactory().createSocket();
-            socket.connect(new InetSocketAddress(host.trim(), PORT), TIMEOUT_MS);
-            socket.setSoTimeout(TIMEOUT_MS);
-            socket.startHandshake();
-            OutputStream out = socket.getOutputStream();
-            DataInputStream in = new DataInputStream(socket.getInputStream());
-            out.write(message(RECEIVER, NS_CONNECTION, "{\"type\":\"CONNECT\"}"));
-            out.write(message(RECEIVER, NS_RECEIVER, "{\"type\":\"GET_STATUS\",\"requestId\":1}"));
-            out.flush();
-            String receiver = wait(in, NS_RECEIVER, "RECEIVER_STATUS", 8);
-            if (receiver == null) return null;
-            Info info = parseReceiver(receiver);
-            if (info.idle || info.transportId.isEmpty()) return info;
-            out.write(message(info.transportId, NS_CONNECTION, "{\"type\":\"CONNECT\"}"));
-            out.write(message(info.transportId, NS_MEDIA, "{\"type\":\"GET_STATUS\",\"requestId\":2}"));
-            out.flush();
-            String media = wait(in, NS_MEDIA, "MEDIA_STATUS", 8);
-            if (media != null) parseMedia(media, info);
-            return info;
+            c.socket = (SSLSocket) ctx.getSocketFactory().createSocket();
+            c.socket.connect(new InetSocketAddress(host.trim(), PORT), TIMEOUT_MS);
+            c.socket.setSoTimeout(TIMEOUT_MS);
+            c.socket.startHandshake();
+            c.out = c.socket.getOutputStream();
+            c.in = new DataInputStream(c.socket.getInputStream());
+            c.out.write(message(RECEIVER, NS_CONNECTION, "{\"type\":\"CONNECT\"}"));
+            c.out.write(message(RECEIVER, NS_RECEIVER, "{\"type\":\"GET_STATUS\",\"requestId\":1}"));
+            c.out.flush();
+            String receiver = wait(c.in, NS_RECEIVER, "RECEIVER_STATUS", 8);
+            if (receiver == null) {
+                close(c);
+                return null;
+            }
+            c.info = parseReceiver(receiver);
+            if (c.info.idle || c.info.transportId.isEmpty() || !c.info.mediaNamespace) return c;
+            c.out.write(message(c.info.transportId, NS_CONNECTION, "{\"type\":\"CONNECT\"}"));
+            c.out.write(message(c.info.transportId, NS_MEDIA, "{\"type\":\"GET_STATUS\",\"requestId\":2}"));
+            c.out.flush();
+            String media = wait(c.in, NS_MEDIA, "MEDIA_STATUS", 8);
+            if (media != null) parseMedia(media, c.info);
+            return c;
+        } catch (Exception e) {
+            close(c);
+            return null;
+        }
+    }
+
+    private static void close(Conn c) {
+        try {
+            if (c != null && c.socket != null) c.socket.close();
+        } catch (Exception ignored) {}
+    }
+
+    /**
+     * Sends a playback command to the application that is running on the device, without a
+     * session of our own: play, resume, pause, stop, seek (value = seconds), mute, unmute or
+     * volume (value = 0-100). Returns the state after the command, or null.
+     */
+    static Info command(String host, String action, double value) {
+        Conn c = open(host);
+        if (c == null) return null;
+        try {
+            if (c.info.idle) return null;
+            String a = action == null ? "" : action.trim().toLowerCase(java.util.Locale.ROOT);
+            String destination;
+            String namespace;
+            String json;
+            if ("volume".equals(a) || "mute".equals(a) || "unmute".equals(a)) {
+                destination = RECEIVER;
+                namespace = NS_RECEIVER;
+                double level = "volume".equals(a)
+                        ? Math.max(0d, Math.min(100d, value)) / 100d : c.info.volume;
+                boolean muted = "mute".equals(a) || ("volume".equals(a) && c.info.muted);
+                if ("unmute".equals(a)) muted = false;
+                json = "{\"type\":\"SET_VOLUME\",\"volume\":{\"level\":" + level
+                        + ",\"muted\":" + muted + "},\"requestId\":10}";
+            } else {
+                destination = c.info.transportId;
+                namespace = NS_MEDIA;
+                StringBuilder sb = new StringBuilder("{\"type\":\"")
+                        .append("resume".equals(a) ? "PLAY" : a.toUpperCase(java.util.Locale.ROOT))
+                        .append("\",\"mediaSessionId\":").append(c.info.mediaSessionId);
+                if ("seek".equals(a)) sb.append(",\"currentTime\":").append(Math.max(0d, value));
+                sb.append(",\"requestId\":10}");
+                json = sb.toString();
+            }
+            c.out.write(message(destination, namespace, json));
+            c.out.flush();
+            String type = NS_MEDIA.equals(namespace) ? "MEDIA_STATUS" : "RECEIVER_STATUS";
+            String reply = wait(c.in, namespace, type, 8);
+            if (reply == null) return null;
+            if (NS_MEDIA.equals(namespace)) parseMedia(reply, c.info);
+            else {
+                Info after = parseReceiver(reply);
+                after.device = c.info.device;
+                after.title = c.info.title;
+                after.app = c.info.app;
+                after.state = c.info.state;
+                after.mediaSessionId = c.info.mediaSessionId;
+                c.info = after;
+            }
+            return c.info;
         } catch (Exception e) {
             return null;
         } finally {
-            try {
-                if (socket != null) socket.close();
-            } catch (Exception ignored) {}
+            close(c);
         }
     }
 
@@ -260,6 +342,7 @@ final class CastProbe {
             JSONObject entry = list.optJSONObject(0);
             if (entry == null) return info;
             info.state = entry.optString("playerState", info.state);
+            info.mediaSessionId = entry.optLong("mediaSessionId", 0L);
             info.positionMs = Math.round(entry.optDouble("currentTime", 0d) * 1000d);
             JSONObject media = entry.optJSONObject("media");
             if (media != null) {

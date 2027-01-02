@@ -334,6 +334,14 @@ A stack of **horizontal spectrum lines** with GL post-processing. Everything liv
   The protobuf framing of `CastMessage` is written by hand (`varint`/length-delimited fields; only the
   namespace and the JSON payload are read), and the certificate of the device is not verified — the
   probe only reads status, never sends a command.
+- **What another app is playing can also be *controlled*, not only read.** `CastProbe.command()` sends the
+  media command (`PLAY`, `PAUSE`, `STOP`, `SEEK`, `SET_VOLUME`) to the `transportId` of the application that is
+  running on the device, over the same Cast v2 socket and with no session of ours — which is exactly what a
+  second phone running the same app does when it joins the session (verified from the PC and from the Mi A3:
+  pause, play, seek and volume on another sender's playback, nothing replaced). So `cast_control(action, value?,
+  device?)` works with **or without** a MongoIA session: with one it drives our playback, without one it sends
+  the command to whatever is playing there, and `cast_connect` is only needed to send new media (`cast_play`).
+  The refusal of `cast_connect` says so, so the model pauses/seeks instead of taking the device over.
 - **The Cast SDK only answers on the main thread**: `CastContext.getSharedInstance`, `getMergedSelector`,
   `MediaRouter.*`, `SessionManager.*`, `CastSession.isConnected()`, `CastSession.*` and `RemoteMediaClient.*`
   all throw `IllegalStateException: Must be called from the main thread` anywhere else, while the tools run

@@ -253,9 +253,10 @@ public final class PhoneTools {
                         + "is enough). Once connected, cast_play sends media to it and cast_control "
                         + "drives the playback. If another app is casting to the device the tool "
                         + "refuses and says what is playing: a Chromecast runs one receiver app at "
-                        + "a time, so taking the device over STOPS that app and its playback. "
-                        + "Never pass force=true on your own: ask the user first (ask_user) and "
-                        + "only call it again with force=true when they say yes.",
+                        + "a time, so taking the device over STOPS that app and its playback. To "
+                        + "pause or seek what is already playing there, use cast_control without "
+                        + "connecting. Never pass force=true on your own: ask the user first "
+                        + "(ask_user) and only call it again with force=true when they say yes.",
                 "cast chromecast connect connectar enllacar enllaçar emparellar tv televisio televisió "
                         + "pantalla connect to device",
                 """
@@ -282,14 +283,15 @@ public final class PhoneTools {
                 PhoneTools::castPlay));
 
         add(new Tool("cast_control",
-                "Control the playback on the connected Chromecast: play, pause, stop, mute, unmute, "
-                        + "seek (value in seconds) or volume (value 0-100). It only drives what "
-                        + "MongoIA itself cast: another app's playback cannot be controlled without "
-                        + "taking the device over, which stops it.",
+                "Control what is playing on a Chromecast: play, pause, stop, mute, unmute, seek "
+                        + "(value in seconds) or volume (value 0-100). It works with or without a "
+                        + "connection: with a session of MongoIA it drives our playback, and with "
+                        + "none it sends the command to the app that is already playing on the "
+                        + "device (pause, seek... without stopping it: no need to connect).",
                 "cast chromecast pausa pausar pause play reproduir stop aturar mute silenci volume "
                         + "seek saltar endavant enrere segons",
                 """
-                {"type":"object","properties":{"action":{"type":"string","enum":["play","pause","stop","mute","unmute","seek","volume"],"description":"What to do."},"value":{"type":"number","description":"Seconds for seek, 0-100 for volume."}},"required":["action"]}
+                {"type":"object","properties":{"action":{"type":"string","enum":["play","pause","stop","mute","unmute","seek","volume"],"description":"What to do."},"value":{"type":"number","description":"Seconds for seek, 0-100 for volume."},"device":{"type":"string","description":"Optional: the Chromecast to send it to when MongoIA has no session (the one in cast_list)."}},"required":["action"]}
                 """,
                 PhoneTools::castControl));
 
@@ -1507,7 +1509,8 @@ public final class PhoneTools {
             return "Error: the action " + action + " needs a value ("
                     + ("seek".equalsIgnoreCase(action) ? "seconds" : "volume 0-100") + ").";
         }
-        return CastController.control(ctx, action, args.optDouble("value", 0));
+        return CastController.control(ctx, action, args.optDouble("value", 0),
+                args.optString("device", ""));
     }
 
     private static String castStatus(Context ctx, JSONObject args) throws Exception {

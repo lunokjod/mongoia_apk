@@ -140,10 +140,11 @@ final class CastController {
                     String detail = info != null && !info.idle
                             ? " " + info.describe()
                             : " It says: " + busy + ".";
-                    return name + " is in use." + detail + " Connecting MongoIA replaces the app "
-                            + "that is running there and cuts what it is playing. Ask the user "
-                            + "whether to take the device over; if so, call cast_connect again "
-                            + "with force=true.";
+                    return name + " is in use." + detail + " It can be controlled without "
+                            + "connecting: cast_control sends pause, play, seek, stop, mute, unmute "
+                            + "and volume to the app that is playing there. Connecting MongoIA "
+                            + "replaces that app and cuts its playback, so only call it again with "
+                            + "force=true when the user asks for it.";
                 }
             }
             /* the plain MediaRouter selection first (what the Cast button does)... */
@@ -229,10 +230,17 @@ final class CastController {
     }
 
     /** cast_control: play, pause, stop, mute, unmute, seek (seconds) or volume (0-100). */
-    static String control(Context ctx, String action, double value) throws Exception {
+    static String control(Context ctx, String action, double value, String wanted) throws Exception {
         String a = action == null ? "" : action.trim().toLowerCase(Locale.ROOT);
         String device = connectedDevice(ctx);
-        if (device == null) return NOT_CONNECTED;
+        if (device == null) {
+            /* no session of ours: the command goes to the application that is running on the
+               device, over the Cast v2 socket, so nothing that is playing is replaced (this is
+               what another phone with the same app does when it joins the session) */
+            String other = controlOther(ctx, a, value, wanted);
+            if (other != null) return other;
+            return NOT_CONNECTED;
+        }
         switch (a) {
             case "play":
             case "resume": {
@@ -359,6 +367,53 @@ final class CastController {
         } catch (Exception e) {
             return null;
         }
+    }
+
+    /* sends the command to a device that is playing something without a session of ours; null
+       when there is no such device (then the caller answers NOT_CONNECTED) */
+    private static String controlOther(Context ctx, String action, double value, String wanted)
+            throws Exception {
+        switch (action) {
+            case "play": case "resume": case "pause": case "stop": case "seek":
+            case "mute": case "unmute": case "volume":
+                break;
+            default:
+                return null;
+        }
+        String device = wanted == null ? "" : wanted.trim();
+        if (device.isEmpty()) {
+            /* no device named: the one whose address is known, when there is only one */
+            for (String key : keysWithPrefix(ctx, KEY_IP)) device = key.substring(KEY_IP.length());
+        }
+        if (device.isEmpty()) return null;
+        String host = deviceHost(ctx, device);
+        if (host.isEmpty()) return null;
+        CastProbe.Info info = CastProbe.command(host, action, value);
+        if (info == null) return null;
+        info.device = device;
+        return acting(action, value) + " on " + info.describe();
+    }
+
+    private static String acting(String action, double value) {
+        switch (action) {
+            case "play": case "resume": return "Resumed the playback";
+            case "pause": return "Paused the playback";
+            case "stop": return "Stopped the playback";
+            case "seek": return "Jumped to " + duration(Math.max(0L, Math.round(value * 1000d)));
+            case "mute": return "Muted";
+            case "unmute": return "Unmuted";
+            default: return "Volume set to " + Math.round(Math.max(0d, Math.min(100d, value))) + "%";
+        }
+    }
+
+    private static java.util.List<String> keysWithPrefix(Context ctx, String prefix) {
+        java.util.List<String> keys = new ArrayList<>();
+        try {
+            for (String key : ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getAll().keySet()) {
+                if (key.startsWith(prefix)) keys.add(key);
+            }
+        } catch (Exception ignored) {}
+        return keys;
     }
 
     /* with no session of ours: what the devices we know are playing, read without touching
