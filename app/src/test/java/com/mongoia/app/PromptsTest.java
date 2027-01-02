@@ -373,6 +373,26 @@ public class PromptsTest {
     }
 
     @Test
+    public void theGooglePhotosLayerShipsWithItsOwnInstructions() throws Exception {
+        String file = read("apps/com.google.android.apps.photos.md");
+        Map<String, String> vars = new HashMap<>();
+        vars.put("app_name", "Photos");
+        vars.put("package", "com.google.android.apps.photos");
+        String filled = Prompts.fill(file, vars);
+        assertTrue(filled.contains("# Photos (com.google.android.apps.photos)"));
+        assertFalse(filled.contains("{{"));
+        /* the facts that make it usable: thumbnails are described only by date, the selection
+           bar, the viewer actions and the destructive ones to avoid */
+        assertTrue(filled.contains("Photo taken on"));
+        assertTrue(filled.contains("floating_selection_count"));
+        assertTrue(filled.contains("photos_pager_menu_favorites"));
+        assertTrue(filled.contains("Empty trash"));
+        assertTrue(filled.contains("Backup is on"));
+        assertTrue("unknown placeholders in the app layer: " + placeholders(file),
+                vars.keySet().containsAll(placeholders(file)));
+    }
+
+    @Test
     public void everyAppLayerFileIsAnonymised() throws Exception {
         /* a skill is written from what the phone shows, but the data seen there (names, numbers,
            addresses, accounts) must never be copied into the file: only the shape of it */
