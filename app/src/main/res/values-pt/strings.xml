@@ -132,4 +132,19 @@
     <string name="settings_protected_filter_clear">Limpar o filtro</string>
     <string name="tool_limit_reached">Atingi o limite de %1$d chamadas seguidas a tools e tive de parar a tarefa. Se quiseres que continue, aumenta este limite em Definições → Máximo de chamadas a tools e pede-me outra vez.</string>
     <string name="tool_limit_reached_max">Atingi o limite de %1$d chamadas seguidas a tools, que já é o máximo que a aplicação permite, e tive de parar a tarefa. Divide-a em passos mais pequenos e pede-me outra vez.</string>
+
+    <!-- Google Cast (Chromecast) -->
+    <string name="tc_cast_list">À procura de dispositivos Chromecast</string>
+    <string name="tc_cast_connect">A ligar ao Chromecast %1$s</string>
+    <string name="tc_cast_disconnect">A desligar o Chromecast</string>
+    <string name="tc_cast_play">A reproduzir %1$s no Chromecast</string>
+    <string name="tc_cast_control">Chromecast: %1$s</string>
+    <string name="tc_cast_status">A ver o que o Chromecast está a reproduzir</string>
+    <string name="tc_cast_action_play">reproduzir</string>
+    <string name="tc_cast_action_pause">pausar</string>
+    <string name="tc_cast_action_stop">parar</string>
+    <string name="tc_cast_action_mute">silenciar</string>
+    <string name="tc_cast_action_unmute">tirar o silêncio</string>
+    <string name="tc_cast_action_seek">saltar</string>
+    <string name="tc_cast_action_volume">volume</string>
 </resources>

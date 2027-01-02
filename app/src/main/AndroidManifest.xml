@@ -2,6 +2,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Google Cast: the SDK checks the network and finds the Chromecast on the Wi-Fi (mDNS) -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
@@ -25,6 +29,11 @@
         android:hardwareAccelerated="true"
         android:usesCleartextTraffic="false"
         android:enableOnBackInvokedCallback="false">
+
+        <!-- Google Cast (Chromecast): CastContext reads the options from this provider -->
+        <meta-data
+            android:name="com.google.android.gms.cast.framework.OPTIONS_PROVIDER_CLASS_NAME"
+            android:value="com.mongoia.app.CastOptionsProvider" />
 
         <activity
             android:name=".MainActivity"

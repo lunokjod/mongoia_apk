@@ -132,4 +132,19 @@
     <string name="settings_protected_filter_clear">Filter löschen</string>
     <string name="tool_limit_reached">Ich habe das Limit von %1$d aufeinanderfolgenden Tool-Aufrufen erreicht und musste die Aufgabe abbrechen. Wenn ich weitermachen soll, erhöhe dieses Limit in Einstellungen → Maximale Tool-Aufrufe und frag mich noch einmal.</string>
     <string name="tool_limit_reached_max">Ich habe das Limit von %1$d aufeinanderfolgenden Tool-Aufrufen erreicht, das ist bereits das höchste, das die App erlaubt, und musste die Aufgabe abbrechen. Teile sie in kleinere Schritte und frag mich noch einmal.</string>
+
+    <!-- Google Cast (Chromecast) -->
+    <string name="tc_cast_list">Suche nach Chromecast-Geräten</string>
+    <string name="tc_cast_connect">Verbinden mit Chromecast %1$s</string>
+    <string name="tc_cast_disconnect">Chromecast wird getrennt</string>
+    <string name="tc_cast_play">%1$s wird auf dem Chromecast abgespielt</string>
+    <string name="tc_cast_control">Chromecast: %1$s</string>
+    <string name="tc_cast_status">Es wird geprüft, was der Chromecast abspielt</string>
+    <string name="tc_cast_action_play">abspielen</string>
+    <string name="tc_cast_action_pause">pausieren</string>
+    <string name="tc_cast_action_stop">stoppen</string>
+    <string name="tc_cast_action_mute">stumm</string>
+    <string name="tc_cast_action_unmute">Ton an</string>
+    <string name="tc_cast_action_seek">springen</string>
+    <string name="tc_cast_action_volume">Lautstärke</string>
 </resources>

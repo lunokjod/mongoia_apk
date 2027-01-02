@@ -132,4 +132,19 @@
     <string name="settings_protected_filter_clear">Clear filter</string>
     <string name="tool_limit_reached">I hit the limit of %1$d consecutive tool calls and had to stop the task. If you want me to carry on, raise this limit in Settings → Max tool calls and ask me again.</string>
     <string name="tool_limit_reached_max">I hit the limit of %1$d consecutive tool calls, which is already the highest the app allows, and had to stop the task. Break it into smaller steps and ask me again.</string>
+
+    <!-- Google Cast (Chromecast) -->
+    <string name="tc_cast_list">Looking for Chromecast devices</string>
+    <string name="tc_cast_connect">Connecting to Chromecast %1$s</string>
+    <string name="tc_cast_disconnect">Disconnecting the Chromecast</string>
+    <string name="tc_cast_play">Playing %1$s on the Chromecast</string>
+    <string name="tc_cast_control">Chromecast: %1$s</string>
+    <string name="tc_cast_status">Checking what the Chromecast is playing</string>
+    <string name="tc_cast_action_play">play</string>
+    <string name="tc_cast_action_pause">pause</string>
+    <string name="tc_cast_action_stop">stop</string>
+    <string name="tc_cast_action_mute">mute</string>
+    <string name="tc_cast_action_unmute">unmute</string>
+    <string name="tc_cast_action_seek">jump</string>
+    <string name="tc_cast_action_volume">volume</string>
 </resources>

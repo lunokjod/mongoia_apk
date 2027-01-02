@@ -237,6 +237,65 @@ public final class PhoneTools {
                 """,
                 PhoneTools::mediaControl));
 
+        add(new Tool("cast_list",
+                "List the Chromecast / Google Cast devices on the same Wi-Fi network, with their "
+                        + "name and whether one is connected. Use it before cast_connect, or when "
+                        + "the user asks which television or speaker can be cast to.",
+                "cast chromecast cromo tv televisio televisió television pantalla screen emetre emitir "
+                        + "transmetre retransmetre dispositius dispositivos google cast llistar",
+                """
+                {"type":"object","properties":{}}
+                """,
+                PhoneTools::castList));
+
+        add(new Tool("cast_connect",
+                "Connect to a Chromecast device (the name comes from cast_list; a part of the name "
+                        + "is enough). Once connected, cast_play sends media to it and cast_control "
+                        + "drives the playback.",
+                "cast chromecast connect connectar enllacar enllaçar emparellar tv televisio televisió "
+                        + "pantalla connect to device",
+                """
+                {"type":"object","properties":{"device":{"type":"string","description":"Name of the Chromecast device as shown by cast_list."}},"required":["device"]}
+                """,
+                PhoneTools::castConnect));
+
+        add(new Tool("cast_disconnect",
+                "Disconnect from the Chromecast; what was playing on the television stops.",
+                "cast chromecast desconnectar disconnect desenllacar tallar aturar sortir",
+                """
+                {"type":"object","properties":{}}
+                """,
+                PhoneTools::castDisconnect));
+
+        add(new Tool("cast_play",
+                "Play a media URL (video, audio or image, https only) on the connected Chromecast.",
+                "cast chromecast reproduir play posar engegar video vídeo pelicula pel·lícula musica música "
+                        + "youtube stream tv televisio televisió emetre",
+                """
+                {"type":"object","properties":{"url":{"type":"string","description":"https URL of the video, audio or image to cast."},"title":{"type":"string","description":"Optional title shown on the television."},"content_type":{"type":"string","description":"Optional MIME type (e.g. video/mp4, audio/mpeg); guessed from the URL when missing."}},"required":["url"]}
+                """,
+                PhoneTools::castPlay));
+
+        add(new Tool("cast_control",
+                "Control the playback on the connected Chromecast: play, pause, stop, mute, unmute, "
+                        + "seek (value in seconds) or volume (value 0-100).",
+                "cast chromecast pausa pausar pause play reproduir stop aturar mute silenci volume "
+                        + "seek saltar endavant enrere segons",
+                """
+                {"type":"object","properties":{"action":{"type":"string","enum":["play","pause","stop","mute","unmute","seek","volume"],"description":"What to do."},"value":{"type":"number","description":"Seconds for seek, 0-100 for volume."}},"required":["action"]}
+                """,
+                PhoneTools::castControl));
+
+        add(new Tool("cast_status",
+                "What the Chromecast is doing: the connected device, its volume, the state (playing, "
+                        + "paused, buffering), the title and the position of what is playing.",
+                "cast chromecast estat estado state que reprodueix que sona que suena quan queda "
+                        + "volum duracio durada posicio posició",
+                """
+                {"type":"object","properties":{}}
+                """,
+                PhoneTools::castStatus));
+
         add(new Tool("open_camera",
                 "Open the camera app (the normal camera: the pictures it takes are saved to the "
                         + "gallery). To take a photo: open_camera, wait a moment, inspect_screen, "
@@ -761,6 +820,7 @@ public final class PhoneTools {
         try {
             return t.handler.run(ctx, args);
         } catch (Exception e) {
+            android.util.Log.i("MongoIA", "tool " + name + " failed", e);
             return "Error running " + name + ": " + e.getClass().getSimpleName() + ": " + e.getMessage();
         }
     }
@@ -773,7 +833,9 @@ public final class PhoneTools {
                 + "are installed), find an installed app from an approximate or misspelled name (find_app), "
                 + "dial numbers, send SMS, open maps, set timers and alarms, change volume "
                 + "and brightness, toggle the flashlight, open settings pages (wifi, bluetooth, display, "
-                + "sound...), control media playback, open the camera, read device status and, with the "
+                + "sound...), control media playback, cast video, music or images to a Chromecast "
+                + "(cast_list, cast_connect, cast_play, cast_control, cast_status, cast_disconnect), "
+                + "open the camera, read device status and, with the "
                 + "accessibility service enabled, perform global actions (back, home, recents, notification "
                 + "shade, quick settings, lock, screenshot), inspect the screen, tap by text, WRITE TEXT into "
                 + "fields (type_text), press enter/search/delete, and read or "
@@ -1400,6 +1462,46 @@ public final class PhoneTools {
             default: action = Settings.ACTION_SETTINGS; break;
         }
         return start(ctx, new Intent(action), "Settings opened: " + page);
+    }
+
+    /* ------------------------------ Google Cast (Chromecast) ------------------------------ */
+
+    private static String castList(Context ctx, JSONObject args) throws Exception {
+        return CastController.list(ctx);
+    }
+
+    private static String castConnect(Context ctx, JSONObject args) throws Exception {
+        String device = args.optString("device", "").trim();
+        if (device.isEmpty()) return "Error: the device name is required (use cast_list to see them).";
+        return CastController.connect(ctx, device);
+    }
+
+    private static String castDisconnect(Context ctx, JSONObject args) throws Exception {
+        return CastController.disconnect(ctx);
+    }
+
+    private static String castPlay(Context ctx, JSONObject args) throws Exception {
+        String url = args.optString("url", "").trim();
+        if (url.isEmpty()) return "Error: the url of the media to play is required.";
+        return CastController.play(ctx, url, args.optString("title", ""),
+                args.optString("content_type", ""));
+    }
+
+    private static String castControl(Context ctx, JSONObject args) throws Exception {
+        String action = args.optString("action", "").trim();
+        if (action.isEmpty()) {
+            return "Error: the action is required (play, pause, stop, mute, unmute, seek, volume).";
+        }
+        boolean needsValue = "seek".equalsIgnoreCase(action) || "volume".equalsIgnoreCase(action);
+        if (needsValue && !args.has("value")) {
+            return "Error: the action " + action + " needs a value ("
+                    + ("seek".equalsIgnoreCase(action) ? "seconds" : "volume 0-100") + ").";
+        }
+        return CastController.control(ctx, action, args.optDouble("value", 0));
+    }
+
+    private static String castStatus(Context ctx, JSONObject args) throws Exception {
+        return CastController.status(ctx);
     }
 
     private static String mediaControl(Context ctx, JSONObject args) {

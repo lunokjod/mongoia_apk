@@ -132,4 +132,19 @@
     <string name="settings_protected_filter_clear">Esborrar el filtre</string>
     <string name="tool_limit_reached">He arribat al límit de %1$d crides seguides a eines i he hagut d\'aturar la tasca. Si vols que pugui continuar, apuja aquest límit a Configuració → Màximes crides a tools i torna-m\'ho a demanar.</string>
     <string name="tool_limit_reached_max">He arribat al límit de %1$d crides seguides a eines, que ja és el màxim que permet l\'aplicació, i he hagut d\'aturar la tasca. Divideix-la en passos més petits i torna-m\'ho a demanar.</string>
+
+    <!-- Google Cast (Chromecast) -->
+    <string name="tc_cast_list">Buscant dispositius Chromecast</string>
+    <string name="tc_cast_connect">Connectant al Chromecast %1$s</string>
+    <string name="tc_cast_disconnect">Desconnectant el Chromecast</string>
+    <string name="tc_cast_play">Reproduint %1$s al Chromecast</string>
+    <string name="tc_cast_control">Chromecast: %1$s</string>
+    <string name="tc_cast_status">Mirant què reprodueix el Chromecast</string>
+    <string name="tc_cast_action_play">reproduir</string>
+    <string name="tc_cast_action_pause">pausar</string>
+    <string name="tc_cast_action_stop">aturar</string>
+    <string name="tc_cast_action_mute">silenciar</string>
+    <string name="tc_cast_action_unmute">treure el silenci</string>
+    <string name="tc_cast_action_seek">saltar</string>
+    <string name="tc_cast_action_volume">volum</string>
 </resources>

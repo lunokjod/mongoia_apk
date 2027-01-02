@@ -35,7 +35,8 @@ public class ToolCallsTest {
     private static final Set<String> TESTED_ON_DEVICE = new HashSet<>(Arrays.asList(
             "list_apps", "set_volume", "toggle_flashlight", "open_settings", "media_control",
             "open_camera", "get_device_status", "app_background", "list_sessions", "read_session",
-            "delete_session"));
+            "delete_session", "cast_list", "cast_connect", "cast_disconnect", "cast_play",
+            "cast_control", "cast_status"));
 
     @Before
     public void setUp() {

@@ -1,0 +1,532 @@
+package com.mongoia.app;
+
+import android.content.Context;
+import android.content.Intent;
+import android.os.Handler;
+import android.os.Looper;
+
+import androidx.mediarouter.media.MediaRouteSelector;
+import androidx.mediarouter.media.MediaRouter;
+
+import com.google.android.gms.cast.MediaError;
+import com.google.android.gms.cast.MediaInfo;
+import com.google.android.gms.cast.MediaLoadRequestData;
+import com.google.android.gms.cast.MediaMetadata;
+import com.google.android.gms.cast.MediaSeekOptions;
+import com.google.android.gms.cast.MediaStatus;
+import com.google.android.gms.cast.framework.CastContext;
+import com.google.android.gms.cast.framework.CastSession;
+import com.google.android.gms.cast.framework.media.RemoteMediaClient;
+import com.google.android.gms.common.api.PendingResult;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+
+/**
+ * Google Cast (Chromecast): find the devices on the Wi-Fi, connect to one, send a media URL to
+ * its Default Media Receiver and drive the playback.
+ *
+ * The Cast SDK and the MediaRouter only answer on the main thread (CastContext, MediaRouter and
+ * CastSession throw "Must be called from the main thread" anywhere else), while the tools run on
+ * the request thread and the waits cannot block the UI thread. So every call into the SDK goes
+ * through {@link #onMain(Callable)}, which returns plain values (strings, numbers, booleans), and
+ * a command that returns a PendingResult is started on the main thread and awaited off it.
+ */
+final class CastController {
+
+    /* how long the discovery of Chromecast devices is given (mDNS is slow, and the Cast framework
+       stops discovering as soon as its callback is removed, so it is kept while connecting) */
+    private static final long DISCOVERY_WAIT_MS = 8000;
+    /* how long one connection attempt is given */
+    private static final long CONNECT_WAIT_MS = 7000;
+    /* how long a command (play, pause, seek...) waits for the receiver to answer */
+    private static final long COMMAND_WAIT_MS = 8000;
+    /* a task posted to the main thread is a plain SDK call: it must answer at once */
+    private static final long MAIN_WAIT_MS = 5000;
+
+    private static final String NOT_CONNECTED =
+            "No Chromecast is connected. Use cast_list to see the devices and cast_connect to "
+                    + "connect to one first.";
+
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+
+    private CastController() {}
+
+    /* one Cast device as plain data: the RouteInfo itself is only touched on the main thread */
+    private static final class Device {
+        final String name;
+        final String description;
+
+        Device(String name, String description) {
+            this.name = name == null ? "Chromecast" : name;
+            this.description = description == null ? "" : description;
+        }
+    }
+
+    /* ---------------------------- the tools ---------------------------- */
+
+    /** cast_list: the Chromecast devices found on the network. */
+    static String list(Context ctx) throws Exception {
+        List<Device> devices = discover(ctx, DISCOVERY_WAIT_MS);
+        if (devices.isEmpty()) return NO_DEVICES;
+        String connected = connectedDevice(ctx);
+        StringBuilder sb = new StringBuilder("Chromecast devices found:");
+        for (Device d : devices) {
+            sb.append("\n- ").append(d.name);
+            if (!d.description.isEmpty()) sb.append(" (").append(d.description).append(')');
+            if (d.name.equalsIgnoreCase(String.valueOf(connected))) sb.append(" [connected]");
+        }
+        return sb.toString();
+    }
+
+    /** cast_connect: connects to the device whose name matches (a part of it is enough). */
+    static String connect(Context ctx, String wanted) throws Exception {
+        CastContext cc = castContext(ctx);
+        MediaRouter router = router(ctx);
+        MediaRouter.Callback callback = watching();
+        onMain(() -> {
+            router.addCallback(selector(cc), callback, MediaRouter.CALLBACK_FLAG_REQUEST_DISCOVERY);
+            return null;
+        });
+        try {
+            List<Device> devices = awaitDevices(ctx, DISCOVERY_WAIT_MS);
+            if (devices.isEmpty()) return NO_DEVICES;
+            int index = pick(devices, wanted);
+            if (index < 0) {
+                StringBuilder sb = new StringBuilder("No Chromecast named '").append(wanted)
+                        .append("'. Available:");
+                for (Device d : devices) sb.append("\n- ").append(d.name);
+                return sb.toString();
+            }
+            String name = devices.get(index).name;
+            String connected = connectedDevice(ctx);
+            if (name.equalsIgnoreCase(String.valueOf(connected))) {
+                return "Already connected to " + name + ".";
+            }
+            /* the plain MediaRouter selection first (what the Cast button does)... */
+            int position = index;
+            onMain(() -> {
+                MediaRouter.RouteInfo route = routeAt(router, selector(cc), position);
+                if (route != null) router.selectRoute(route);
+                return null;
+            });
+            if (awaitSession(ctx, CONNECT_WAIT_MS)) return "Connected to " + name + ".";
+            /* ...and if the Cast service does not pick it up, the same session start the Cast
+               dialog performs, which goes by the route id */
+            boolean started = onMain(() -> {
+                MediaRouter.RouteInfo route = routeAt(router, selector(cc), position);
+                if (route == null) return false;
+                Intent intent = new Intent();
+                intent.putExtra("CAST_INTENT_TO_CAST_ROUTE_ID_KEY", route.getId());
+                intent.putExtra("CAST_INTENT_TO_CAST_DEVICE_NAME_KEY", name);
+                intent.putExtra("CAST_INTENT_TO_CAST_NO_TOAST_KEY", true);
+                cc.getSessionManager().startSession(intent);
+                return true;
+            });
+            if (started && awaitSession(ctx, CONNECT_WAIT_MS)) return "Connected to " + name + ".";
+            return "Could not connect to " + name + ". Check that it is on and on the same "
+                    + "Wi-Fi network.";
+        } finally {
+            onMain(() -> {
+                router.removeCallback(callback);
+                return null;
+            });
+        }
+    }
+
+    /** cast_disconnect: ends the session (what was playing on the television stops). */
+    static String disconnect(Context ctx) throws Exception {
+        String name = connectedDevice(ctx);
+        if (name == null) return "No Chromecast is connected.";
+        CastContext cc = castContext(ctx);
+        onMain(() -> {
+            cc.getSessionManager().endCurrentSession(true);
+            return null;
+        });
+        return "Disconnected from " + name + ".";
+    }
+
+    /** cast_play: sends a media URL to the connected device. */
+    static String play(Context ctx, String url, String title, String contentType) throws Exception {
+        if (url == null || url.trim().isEmpty()) return "Error: the media URL is required.";
+        String clean = url.trim();
+        if (!clean.startsWith("https://")) {
+            return "Error: only https media URLs can be cast (the app refuses cleartext traffic).";
+        }
+        String device = connectedDevice(ctx);
+        if (device == null) return NOT_CONNECTED;
+        String type = contentType != null && !contentType.trim().isEmpty()
+                ? contentType.trim() : contentTypeOf(clean);
+        boolean audio = type.startsWith("audio/");
+        MediaMetadata metadata = new MediaMetadata(audio
+                ? MediaMetadata.MEDIA_TYPE_MUSIC_TRACK : MediaMetadata.MEDIA_TYPE_MOVIE);
+        String shown = title == null ? "" : title.trim();
+        if (!shown.isEmpty()) metadata.putString(MediaMetadata.KEY_TITLE, shown);
+        MediaInfo info = new MediaInfo.Builder(clean)
+                .setStreamType(MediaInfo.STREAM_TYPE_BUFFERED)
+                .setContentType(type)
+                .setMetadata(metadata)
+                .build();
+        MediaLoadRequestData request = new MediaLoadRequestData.Builder()
+                .setMediaInfo(info)
+                .setAutoplay(true)
+                .build();
+        PendingResult<RemoteMediaClient.MediaChannelResult> pending = onMain(() -> {
+            RemoteMediaClient client = clientOnMain(ctx);
+            return client == null ? null : client.load(request);
+        });
+        if (pending == null) return NOT_CONNECTED;
+        String failure = command(pending);
+        if (failure != null) return failure;
+        return "Playing " + (shown.isEmpty() ? clean : shown) + " on " + device + " (" + type + ").";
+    }
+
+    /** cast_control: play, pause, stop, mute, unmute, seek (seconds) or volume (0-100). */
+    static String control(Context ctx, String action, double value) throws Exception {
+        String a = action == null ? "" : action.trim().toLowerCase(Locale.ROOT);
+        String device = connectedDevice(ctx);
+        if (device == null) return NOT_CONNECTED;
+        switch (a) {
+            case "play":
+            case "resume": {
+                PendingResult<RemoteMediaClient.MediaChannelResult> pending = onMain(() -> {
+                    RemoteMediaClient client = clientOnMain(ctx);
+                    return client == null ? null : client.play();
+                });
+                if (pending == null) return "Nothing is loaded on the Chromecast.";
+                String failure = command(pending);
+                return failure != null ? failure : "Resumed the playback on " + device + ".";
+            }
+            case "pause": {
+                PendingResult<RemoteMediaClient.MediaChannelResult> pending = onMain(() -> {
+                    RemoteMediaClient client = clientOnMain(ctx);
+                    return client == null ? null : client.pause();
+                });
+                if (pending == null) return "Nothing is loaded on the Chromecast.";
+                String failure = command(pending);
+                return failure != null ? failure : "Paused the playback on " + device + ".";
+            }
+            case "stop": {
+                PendingResult<RemoteMediaClient.MediaChannelResult> pending = onMain(() -> {
+                    RemoteMediaClient client = clientOnMain(ctx);
+                    return client == null ? null : client.stop();
+                });
+                if (pending == null) return "Nothing is loaded on the Chromecast.";
+                String failure = command(pending);
+                return failure != null ? failure : "Stopped the playback on " + device + ".";
+            }
+            case "mute":
+            case "unmute": {
+                boolean mute = "mute".equals(a);
+                onMain(() -> {
+                    CastSession session = sessionOnMain(ctx);
+                    if (session != null) session.setMute(mute);
+                    return null;
+                });
+                return mute ? "Muted " + device + "." : "Unmuted " + device + ".";
+            }
+            case "volume": {
+                double fraction = volumeFraction(value);
+                onMain(() -> {
+                    CastSession session = sessionOnMain(ctx);
+                    if (session != null) session.setVolume(fraction);
+                    return null;
+                });
+                return "Volume set to " + Math.round(fraction * 100) + "% on " + device + ".";
+            }
+            case "seek": {
+                long ms = Math.max(0L, Math.round(value * 1000d));
+                PendingResult<RemoteMediaClient.MediaChannelResult> pending = onMain(() -> {
+                    RemoteMediaClient client = clientOnMain(ctx);
+                    return client == null ? null
+                            : client.seek(new MediaSeekOptions.Builder().setPosition(ms).build());
+                });
+                if (pending == null) return "Nothing is loaded on the Chromecast.";
+                String failure = command(pending);
+                return failure != null ? failure : "Jumped to " + duration(ms) + " on " + device + ".";
+            }
+            default:
+                return "Error: unknown action '" + action
+                        + "'. Use play, pause, stop, mute, unmute, volume (0-100) or seek (seconds).";
+        }
+    }
+
+    /** cast_status: the connected device and what is playing. */
+    static String status(Context ctx) throws Exception {
+        return onMain(() -> {
+            CastSession session = sessionOnMain(ctx);
+            if (session == null) return NOT_CONNECTED;
+            StringBuilder sb = new StringBuilder("Connected to ")
+                    .append(session.getCastDevice().getFriendlyName());
+            try {
+                sb.append(" · volume ").append(Math.round(session.getVolume() * 100)).append('%');
+                if (session.isMute()) sb.append(" (muted)");
+            } catch (Exception ignored) {}
+            RemoteMediaClient client = session.getRemoteMediaClient();
+            if (client == null) return sb.toString() + " · nothing is playing.";
+            int state = client.getPlayerState();
+            if (state == MediaStatus.PLAYER_STATE_IDLE) {
+                MediaStatus mediaStatus = client.getMediaStatus();
+                if (mediaStatus != null && mediaStatus.getIdleReason() == MediaStatus.IDLE_REASON_ERROR) {
+                    return sb.toString() + " · the last media failed to load.";
+                }
+                return sb.toString() + " · nothing is playing.";
+            }
+            MediaInfo info = client.getMediaInfo();
+            String title = null;
+            if (info != null && info.getMetadata() != null) {
+                title = info.getMetadata().getString(MediaMetadata.KEY_TITLE);
+            }
+            if (title == null && info != null) title = info.getContentId();
+            sb.append(" · ").append(stateName(state));
+            if (title != null && !title.isEmpty()) sb.append(" '").append(title).append('\'');
+            long duration = client.getStreamDuration();
+            long position = client.getApproximateStreamPosition();
+            if (duration > 0) {
+                sb.append(" (").append(duration(position)).append(" / ")
+                        .append(duration(duration)).append(')');
+            }
+            return sb.toString();
+        });
+    }
+
+    /* ---------------------------- main thread helpers ---------------------------- */
+
+    private static final String NO_DEVICES = "No Chromecast devices found on this network. Check "
+            + "that the phone is on the same Wi-Fi as the Chromecast and that it is switched on.";
+
+    private static CastContext castContext(Context ctx) throws Exception {
+        return onMain(() -> CastContext.getSharedInstance(ctx));
+    }
+
+    private static MediaRouter router(Context ctx) throws Exception {
+        return onMain(() -> MediaRouter.getInstance(ctx));
+    }
+
+    /* both must be called on the main thread */
+    private static MediaRouteSelector selector(CastContext cc) {
+        return cc.getMergedSelector();
+    }
+
+    /* the Cast route at the given position of the selector, or null (call on the main thread) */
+    private static MediaRouter.RouteInfo routeAt(MediaRouter router, MediaRouteSelector selector,
+                                               int index) {
+        List<MediaRouter.RouteInfo> routes = new ArrayList<>();
+        for (MediaRouter.RouteInfo r : router.getRoutes()) {
+            if (r.isEnabled() && r.matchesSelector(selector)) routes.add(r);
+        }
+        return index >= 0 && index < routes.size() ? routes.get(index) : null;
+    }
+
+    /* call on the main thread */
+    private static CastSession sessionOnMain(Context ctx) throws Exception {
+        CastContext cc = CastContext.getSharedInstance(ctx);
+        CastSession session = cc.getSessionManager().getCurrentCastSession();
+        return session != null && session.isConnected() ? session : null;
+    }
+
+    /* call on the main thread */
+    private static RemoteMediaClient clientOnMain(Context ctx) throws Exception {
+        CastSession session = sessionOnMain(ctx);
+        return session == null ? null : session.getRemoteMediaClient();
+    }
+
+    /* the name of the connected device, or null (safe from any thread) */
+    private static String connectedDevice(Context ctx) throws Exception {
+        return onMain(() -> {
+            CastSession session = sessionOnMain(ctx);
+            return session == null ? null : String.valueOf(session.getCastDevice().getFriendlyName());
+        });
+    }
+
+    private static MediaRouter.Callback watching() {
+        return new MediaRouter.Callback() {
+            @Override
+            public void onRouteAdded(MediaRouter r, MediaRouter.RouteInfo route) {}
+        };
+    }
+
+    /* the Cast devices MediaRouter knows right now, as plain data */
+    private static List<Device> devices(Context ctx) throws Exception {
+        return onMain(() -> {
+            CastContext cc = CastContext.getSharedInstance(ctx);
+            MediaRouter router = MediaRouter.getInstance(ctx);
+            MediaRouteSelector selector = cc.getMergedSelector();
+            List<Device> out = new ArrayList<>();
+            for (MediaRouter.RouteInfo r : router.getRoutes()) {
+                if (r.isEnabled() && r.matchesSelector(selector)) {
+                    out.add(new Device(r.getName() == null ? null : r.getName().toString(),
+                            r.getDescription() == null ? null : r.getDescription().toString()));
+                }
+            }
+            return out;
+        });
+    }
+
+    /* waits for the devices to appear; the discovery must already be running (the caller added
+       its callback with CALLBACK_FLAG_REQUEST_DISCOVERY) */
+    private static List<Device> awaitDevices(Context ctx, long waitMs) throws Exception {
+        long deadline = System.currentTimeMillis() + waitMs;
+        List<Device> found = devices(ctx);
+        while (found.isEmpty() && System.currentTimeMillis() < deadline) {
+            Thread.sleep(300);
+            found = devices(ctx);
+        }
+        return found;
+    }
+
+    /* adds the Cast callback (which starts the mDNS discovery), waits for a device and returns
+       them; the callback is removed afterwards so the radio is not left listening */
+    private static List<Device> discover(Context ctx, long waitMs) throws Exception {
+        CastContext cc = castContext(ctx);
+        MediaRouter router = router(ctx);
+        MediaRouter.Callback callback = watching();
+        onMain(() -> {
+            router.addCallback(selector(cc), callback, MediaRouter.CALLBACK_FLAG_REQUEST_DISCOVERY);
+            return null;
+        });
+        try {
+            return awaitDevices(ctx, waitMs);
+        } finally {
+            onMain(() -> {
+                router.removeCallback(callback);
+                return null;
+            });
+        }
+    }
+
+    /* true when a session is connected */
+    private static boolean awaitSession(Context ctx, long waitMs) throws Exception {
+        long deadline = System.currentTimeMillis() + waitMs;
+        while (System.currentTimeMillis() < deadline) {
+            if (connectedDevice(ctx) != null) return true;
+            Thread.sleep(300);
+        }
+        return connectedDevice(ctx) != null;
+    }
+
+    private static int pick(List<Device> devices, String wanted) {
+        String w = wanted == null ? "" : wanted.trim().toLowerCase(Locale.ROOT);
+        if (w.isEmpty()) return devices.size() == 1 ? 0 : -1;
+        for (int i = 0; i < devices.size(); i++) {
+            if (devices.get(i).name.toLowerCase(Locale.ROOT).equals(w)) return i;
+        }
+        for (int i = 0; i < devices.size(); i++) {
+            String name = devices.get(i).name.toLowerCase(Locale.ROOT);
+            if (name.contains(w) || w.contains(name)) return i;
+        }
+        return -1;
+    }
+
+    /* null when the receiver accepted the command, the error text otherwise (awaited off main) */
+    private static String command(PendingResult<RemoteMediaClient.MediaChannelResult> pending)
+            throws Exception {
+        RemoteMediaClient.MediaChannelResult result =
+                pending.await(COMMAND_WAIT_MS, TimeUnit.MILLISECONDS);
+        if (result == null) return "The Chromecast did not answer in time.";
+        if (result.getStatus() != null && !result.getStatus().isSuccess()) {
+            return "The Chromecast refused the command: " + reason(result);
+        }
+        if (result.getMediaError() != null) {
+            return "The Chromecast refused the command: " + reason(result);
+        }
+        return null;
+    }
+
+    /* what the receiver answered, with the media error when the request reached it but failed
+       (the status message of a refused command is usually empty) */
+    private static String reason(RemoteMediaClient.MediaChannelResult result) {
+        MediaError error = result.getMediaError();
+        StringBuilder sb = new StringBuilder();
+        if (result.getStatus() != null && result.getStatus().getStatusMessage() != null) {
+            sb.append(result.getStatus().getStatusMessage());
+        }
+        if (error != null) {
+            if (sb.length() > 0) sb.append(" · ");
+            if (error.getType() != null) sb.append(error.getType());
+            if (error.getReason() != null) {
+                if (sb.length() > 0 && error.getType() != null) sb.append(" / ");
+                sb.append(error.getReason());
+            }
+            if (error.getDetailedErrorCode() != null) {
+                sb.append(" (").append(error.getDetailedErrorCode()).append(')');
+            }
+        }
+        return sb.length() == 0 ? "no reason given" : sb.toString();
+    }
+
+    private static String stateName(int state) {
+        switch (state) {
+            case MediaStatus.PLAYER_STATE_PLAYING: return "playing";
+            case MediaStatus.PLAYER_STATE_PAUSED: return "paused";
+            case MediaStatus.PLAYER_STATE_BUFFERING: return "buffering";
+            case MediaStatus.PLAYER_STATE_LOADING: return "loading";
+            default: return "idle";
+        }
+    }
+
+    /* the tools speak percentages (0-100) and the Cast SDK wants 0..1 */
+    static double volumeFraction(double percent) {
+        if (Double.isNaN(percent)) return 0d;
+        return Math.max(0d, Math.min(100d, percent)) / 100d;
+    }
+
+    /* the Default Media Receiver needs the MIME type: guessed from the URL extension */
+    static String contentTypeOf(String url) {
+        String path = url.toLowerCase(Locale.ROOT);
+        int cut = path.indexOf('?');
+        if (cut > 0) path = path.substring(0, cut);
+        cut = path.indexOf('#');
+        if (cut > 0) path = path.substring(0, cut);
+        if (path.endsWith(".mp3")) return "audio/mpeg";
+        if (path.endsWith(".m4a") || path.endsWith(".aac")) return "audio/mp4";
+        if (path.endsWith(".ogg") || path.endsWith(".opus")) return "audio/ogg";
+        if (path.endsWith(".flac")) return "audio/flac";
+        if (path.endsWith(".wav")) return "audio/wav";
+        if (path.endsWith(".webm")) return "video/webm";
+        if (path.endsWith(".mkv")) return "video/x-matroska";
+        if (path.endsWith(".m3u8")) return "application/x-mpegURL";
+        if (path.endsWith(".jpg") || path.endsWith(".jpeg")) return "image/jpeg";
+        if (path.endsWith(".png")) return "image/png";
+        if (path.endsWith(".webp")) return "image/webp";
+        if (path.endsWith(".gif")) return "image/gif";
+        return "video/mp4";
+    }
+
+    static String duration(long ms) {
+        if (ms <= 0) return "0:00";
+        long total = ms / 1000;
+        long h = total / 3600, m = (total % 3600) / 60, s = total % 60;
+        return h > 0 ? String.format(Locale.US, "%d:%02d:%02d", h, m, s)
+                : String.format(Locale.US, "%d:%02d", m, s);
+    }
+
+    /* runs the task on the main thread (where the Cast SDK has to be used) and returns its value
+       to the calling thread; a task already on the main thread runs inline */
+    static <T> T onMain(Callable<T> task) throws Exception {
+        if (Looper.myLooper() == Looper.getMainLooper()) return task.call();
+        final AtomicReference<T> result = new AtomicReference<>();
+        final AtomicReference<Exception> failure = new AtomicReference<>();
+        final CountDownLatch done = new CountDownLatch(1);
+        boolean posted = MAIN.post(() -> {
+            try {
+                result.set(task.call());
+            } catch (Exception e) {
+                failure.set(e);
+            } finally {
+                done.countDown();
+            }
+        });
+        if (!posted) throw new IllegalStateException("could not reach the main thread");
+        if (!done.await(MAIN_WAIT_MS, TimeUnit.MILLISECONDS)) {
+            throw new IllegalStateException("the Cast service did not answer in time");
+        }
+        if (failure.get() != null) throw failure.get();
+        return result.get();
+    }
+}

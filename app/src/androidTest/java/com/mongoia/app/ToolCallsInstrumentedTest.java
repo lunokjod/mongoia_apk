@@ -634,4 +634,75 @@ public class ToolCallsInstrumentedTest {
             file.delete();
         }
     }
+
+    /* ------------------------------ Google Cast (Chromecast) ------------------------------ */
+
+    @Test
+    public void castToolsAskForTheirArguments() {
+        String noDevice = call("cast_connect", "{}");
+        assertTrue(noDevice, noDevice.startsWith("Error: the device name is required"));
+        String noUrl = call("cast_play", "{}");
+        assertTrue(noUrl, noUrl.startsWith("Error: the url of the media to play is required"));
+        String noAction = call("cast_control", "{}");
+        assertTrue(noAction, noAction.startsWith("Error: the action is required"));
+        String seekNoValue = call("cast_control", "{\"action\":\"seek\"}");
+        assertTrue(seekNoValue, seekNoValue.startsWith("Error: the action seek needs a value"));
+        String volumeNoValue = call("cast_control", "{\"action\":\"volume\"}");
+        assertTrue(volumeNoValue, volumeNoValue.startsWith("Error: the action volume needs a value"));
+        String cleartext = call("cast_play", "{\"url\":\"http://example.com/a.mp4\"}");
+        assertTrue(cleartext, cleartext.startsWith("Error: only https media URLs can be cast"));
+    }
+
+    @Test
+    public void castToolsAnswerWhenNoChromecastIsConnected() {
+        /* without a session the tools say so (or the Cast SDK is unavailable: never a crash) */
+        String status = call("cast_status", "{}");
+        assertNotNull(status);
+        assertTrue(status, status.startsWith("No Chromecast is connected")
+                || status.startsWith("Connected to ") || status.startsWith("Error running cast_status"));
+        String pause = call("cast_control", "{\"action\":\"pause\"}");
+        assertTrue(pause, pause.startsWith("No Chromecast is connected")
+                || pause.startsWith("Error running cast_control"));
+        String disconnect = call("cast_disconnect", "{}");
+        assertTrue(disconnect, disconnect.startsWith("No Chromecast is connected")
+                || disconnect.startsWith("Disconnected from ")
+                || disconnect.startsWith("Error running cast_disconnect"));
+    }
+
+    @Test
+    public void castListFindsTheDevicesOrSaysThereAreNone() {
+        String list = call("cast_list", "{}");
+        assertTrue(list, list.startsWith("Chromecast devices found:")
+                || list.startsWith("No Chromecast devices found")
+                || list.startsWith("Error running cast_list"));
+    }
+
+    @Test
+    public void castContentTypesComeFromTheUrl() {
+        assertEquals("audio/mpeg", CastController.contentTypeOf("https://x.test/song.mp3"));
+        assertEquals("audio/mpeg", CastController.contentTypeOf("https://x.test/song.mp3?token=1"));
+        assertEquals("audio/mp4", CastController.contentTypeOf("https://x.test/song.m4a"));
+        assertEquals("audio/ogg", CastController.contentTypeOf("https://x.test/song.ogg"));
+        assertEquals("video/webm", CastController.contentTypeOf("https://x.test/clip.WEBM"));
+        assertEquals("application/x-mpegURL", CastController.contentTypeOf("https://x.test/live.m3u8"));
+        assertEquals("image/jpeg", CastController.contentTypeOf("https://x.test/photo.jpg"));
+        assertEquals("video/mp4", CastController.contentTypeOf("https://x.test/clip"));
+    }
+
+    @Test
+    public void castVolumesComeAsPercentages() {
+        assertEquals(0.3d, CastController.volumeFraction(30), 0.0001d);
+        assertEquals(1d, CastController.volumeFraction(100), 0.0001d);
+        assertEquals(0d, CastController.volumeFraction(0), 0.0001d);
+        assertEquals(1d, CastController.volumeFraction(150), 0.0001d);
+        assertEquals(0d, CastController.volumeFraction(-5), 0.0001d);
+    }
+
+    @Test
+    public void castDurationsAreReadable() {
+        assertEquals("0:00", CastController.duration(0));
+        assertEquals("0:45", CastController.duration(45000));
+        assertEquals("3:07", CastController.duration(187000));
+        assertEquals("1:01:01", CastController.duration(3661000));
+    }
 }

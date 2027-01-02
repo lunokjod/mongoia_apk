@@ -4,7 +4,7 @@ plugins {
 
 /* versionName is the only source of truth (see .github/copilot-instructions.md);
    versionCode follows it: 2.3.4 -> 20304 */
-def appVersionName = "2.40.0"
+def appVersionName = "2.41.0"
 def appVersionParts = appVersionName.tokenize(".").collect { it as int }
 def appVersionCode = appVersionParts[0] * 10000 + appVersionParts[1] * 100 + appVersionParts[2]
 
@@ -59,6 +59,10 @@ android {
 }
 
 dependencies {
+    /* Google Cast (Chromecast): CastContext + androidx.mediarouter to find the devices and
+       RemoteMediaClient to drive what plays on them */
+    implementation 'com.google.android.gms:play-services-cast-framework:21.5.0'
+
     testImplementation 'junit:junit:4.13.2'
     /* the org.json classes inside android.jar are stubs on the JVM: the real implementation
        is needed to test the sessions JSON handling */

@@ -66,6 +66,18 @@ public final class ToolChat {
                     case "stop": return ctx.getString(R.string.tc_media_stop);
                     default: return ctx.getString(R.string.tc_media_play_pause);
                 }
+            case "cast_list":
+                return ctx.getString(R.string.tc_cast_list);
+            case "cast_connect":
+                return ctx.getString(R.string.tc_cast_connect, cut(a.optString("device")));
+            case "cast_disconnect":
+                return ctx.getString(R.string.tc_cast_disconnect);
+            case "cast_play":
+                return ctx.getString(R.string.tc_cast_play, cut(a.optString("title", a.optString("url"))));
+            case "cast_control":
+                return ctx.getString(R.string.tc_cast_control, castAction(ctx, a.optString("action", "")));
+            case "cast_status":
+                return ctx.getString(R.string.tc_cast_status);
             case "open_camera":
                 return ctx.getString(R.string.tc_camera);
             case "analyze_image":
@@ -154,6 +166,19 @@ public final class ToolChat {
             case "screenshot": return ctx.getString(R.string.tc_a11y_screenshot);
             case "power_dialog": return ctx.getString(R.string.tc_a11y_power);
             case "split_screen": return ctx.getString(R.string.tc_a11y_split);
+            default: return ctx.getString(R.string.tc_other);
+        }
+    }
+
+    private static String castAction(Context ctx, String action) {
+        switch (action == null ? "" : action.toLowerCase(java.util.Locale.ROOT)) {
+            case "play": case "resume": return ctx.getString(R.string.tc_cast_action_play);
+            case "pause": return ctx.getString(R.string.tc_cast_action_pause);
+            case "stop": return ctx.getString(R.string.tc_cast_action_stop);
+            case "mute": return ctx.getString(R.string.tc_cast_action_mute);
+            case "unmute": return ctx.getString(R.string.tc_cast_action_unmute);
+            case "seek": return ctx.getString(R.string.tc_cast_action_seek);
+            case "volume": return ctx.getString(R.string.tc_cast_action_volume);
             default: return ctx.getString(R.string.tc_other);
         }
     }

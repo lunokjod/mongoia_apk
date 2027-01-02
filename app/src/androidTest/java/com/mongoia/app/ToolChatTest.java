@@ -160,7 +160,9 @@ public class ToolChatTest {
                 "web_fetch", "show_image", "list_sessions", "read_session", "search_sessions",
                 "delete_session", "ask_user", "show_formula", "write_file", "read_file",
                 "append_file", "trunc_file", "remove_file", "list_files", "show_file",
-                "set_todo_list", "update_todo_list", "open_app"
+                "set_todo_list", "update_todo_list", "open_app",
+                "cast_list", "cast_connect", "cast_disconnect", "cast_play", "cast_control",
+                "cast_status"
         };
         for (String t : tools) {
             String line = ToolChat.describe(ctx, t, "{}");
