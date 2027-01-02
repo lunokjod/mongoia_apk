@@ -16,6 +16,10 @@
     <string name="save">Speichern</string>
     <string name="cancel">Abbrechen</string>
     <string name="error_prefix">Fehler: </string>
+    <string name="attach">Anhängen</string>
+    <string name="attach_file">Datei</string>
+    <string name="attach_photo">Foto</string>
+    <string name="attached_file">Angehängte Datei</string>
     <string name="speech_not_available">Spracherkennung ist auf diesem Gerät nicht verfügbar.</string>
     <string name="mic_permission_denied">Mikrofonberechtigung verweigert.</string>
     <string name="no_heard">Ich habe dich nicht gut verstanden.</string>
@@ -65,6 +69,11 @@
     <string name="tc_show_image">Ein Bild anzeigen</string>
     <string name="tc_show_formula">Formel zeichnen</string>
     <string name="tc_write_file">Datei schreiben</string>
+    <string name="tc_read_file">Datei lesen</string>
+    <string name="tc_append_file">An eine Datei anhängen</string>
+    <string name="tc_trunc_file">Datei kürzen</string>
+    <string name="tc_remove_file">Datei löschen</string>
+    <string name="tc_list_files">Dateien auflisten</string>
     <string name="tc_show_file">Datei anzeigen</string>
     <string name="tc_ask_user">Eine Frage stellen</string>
     <string name="tc_ask_user_q">Fragen: %1$s</string>

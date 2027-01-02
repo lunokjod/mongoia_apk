@@ -381,6 +381,63 @@ public final class PhoneTools {
                 """,
                 PhoneTools::writeFile));
 
+        add(new Tool("read_file",
+                "Read a text file on the phone and return its content. Same paths as write_file: a "
+                        + "relative path is looked up in Download/MongoIA ('notes/todo.txt'), an absolute "
+                        + "path (/sdcard/... included) as given. Returns the whole text, or a slice when "
+                        + "offset / max_chars are given (a note at the end tells the next offset when it "
+                        + "is cut). Text files only, max 8 MiB.",
+                "llegir llegir arxiu arxius fitxer fitxers contingut text notes llegir fitxer mostrar "
+                        + "contingut read file content cat view show text txt notes",
+                """
+                {"type":"object","properties":{"path":{"type":"string","description":"File path: relative to Download/MongoIA (e.g. 'notes/todo.txt') or absolute (e.g. '/sdcard/Download/foo.txt')."},"offset":{"type":"integer","description":"Character offset to start reading from (default 0)."},"max_chars":{"type":"integer","description":"Maximum number of characters to return (default 20000, max 200000)."}},"required":["path"]}
+                """,
+                PhoneTools::readFile));
+
+        add(new Tool("append_file",
+                "Append text to the end of a file on the phone (the file is created if it does not "
+                        + "exist yet). Same paths as write_file: relative to Download/MongoIA or absolute. "
+                        + "Max 200000 characters.",
+                "afegir agregar append afegir text arxiu fitxer al final append file add write afegir "
+                        + "contingut",
+                """
+                {"type":"object","properties":{"path":{"type":"string","description":"File path: relative to Download/MongoIA (e.g. 'notes/todo.txt') or absolute (e.g. '/sdcard/Download/foo.txt')."},"content":{"type":"string","description":"Text to append (UTF-8)."}},"required":["path","content"]}
+                """,
+                PhoneTools::appendFile));
+
+        add(new Tool("trunc_file",
+                "Truncate a file on the phone: by default empties it (0 bytes); with bytes=N keeps only "
+                        + "the first N bytes. Same paths as write_file. The file must exist.",
+                "truncar retallar tallar buidar esborrar contingut truncate trunc file empty clear "
+                        + "wipe cut shorten buidar fitxer",
+                """
+                {"type":"object","properties":{"path":{"type":"string","description":"File path: relative to Download/MongoIA or absolute."},"bytes":{"type":"integer","description":"Bytes to keep from the start (default 0: the file is emptied)."}},"required":["path"]}
+                """,
+                PhoneTools::truncFile));
+
+        add(new Tool("remove_file",
+                "Delete a file on the phone (not folders). Same paths as write_file. On Android 10+ "
+                        + "MongoIA can only delete files it created in the shared storage.",
+                "esborrar eliminar borrar remove delete fitxer arxiu file unlink esborrar fitxer "
+                        + "suprimir borrar",
+                """
+                {"type":"object","properties":{"path":{"type":"string","description":"File path: relative to Download/MongoIA or absolute."}},"required":["path"]}
+                """,
+                PhoneTools::removeFile));
+
+        add(new Tool("list_files",
+                "List the files and folders of a folder on the phone (name and size). The default "
+                        + "folder is Download/MongoIA, where write_file saves relative paths. Relative "
+                        + "paths are looked up in Download/MongoIA ('' for the folder itself), absolute "
+                        + "paths as given. Use it before read_file/analyze_image when the file name is "
+                        + "not known.",
+                "llistar llistar fitxers arxius carpeta directori contingut quins fitxers hi ha list "
+                        + "files folder directory ls dir browse",
+                """
+                {"type":"object","properties":{"path":{"type":"string","description":"Folder to list: relative to Download/MongoIA (default: that folder) or absolute (e.g. '/sdcard/Download')."},"limit":{"type":"integer","description":"Maximum number of entries to return (default 100)."}}}
+                """,
+                PhoneTools::listFiles));
+
         add(new Tool("show_file",
                 "Show a file from the phone in the chat as an attachment (file icon + name); tapping it "
                         + "opens the system dialog to choose which app opens it. Use it to offer a file "
@@ -598,9 +655,10 @@ public final class PhoneTools {
                 + "clear notifications. You can also check which control options are enabled or disabled "
                 + "(accessibility, notification access) and how to enable them, consult the previous chat "
                 + "sessions kept on the phone (list them, search text in them, read/resume one or delete one), and show "
-                + "images to the user in the chat (show_image: URL, file or latest screenshot/photo), write text "
-                + "files on the phone (write_file) and offer them in the chat (show_file: icon + name; tapping it "
-                + "opens the system app chooser), draw maths "
+                + "images to the user in the chat (show_image: URL, file or latest screenshot/photo), list folders "
+                + "and files on the phone (list_files), read, write, append, truncate and delete text files "
+                + "(read_file, write_file, append_file, trunc_file, remove_file) and offer them in the chat "
+                + "(show_file: icon + name; tapping it opens the system app chooser), draw maths "
                 + "formulas in the chat (show_formula: LaTeX subset, rendered on the phone), and ask the user "
                 + "a question with tappable options (ask_user), keep a pending task list shown above the chat box "
                 + "(set_todo_list, update_todo_list), and search the "
@@ -638,7 +696,8 @@ public final class PhoneTools {
                 + "settings (wifi, bluetooth...), media, camera, device status, "
                 + "accessibility (global actions, inspect screen, tap by text, type text), notifications, "
                 + "previous chat sessions (list, read/resume, search and delete), images (show to the user, analyze), "
-                + "files (write_file, show_file in the chat), maths formulas drawn in the chat (show_formula), "
+                + "files (list_files, read_file, write_file, append_file, trunc_file, remove_file, and show_file in the chat), "
+                + "maths formulas drawn in the chat (show_formula), "
                 + "asking the user a question with answer options (ask_user), the pending task list (set_todo_list, update_todo_list), "
                 + "web search and page fetching (web_search, web_fetch), and sending MongoIA itself to the "
                 + "background (app_background)";
@@ -2368,6 +2427,22 @@ public final class PhoneTools {
         if (content.length() > MAX_WRITE_CHARS) {
             return "Error: the content is too long (max " + MAX_WRITE_CHARS + " characters).";
         }
+        return writeText(ctx, path, content, append);
+    }
+
+    private static String appendFile(Context ctx, JSONObject args) {
+        String path = args.optString("path", "").trim();
+        String content = args.optString("content", "");
+        if (path.isEmpty()) return "Error: the path is required.";
+        if (content.isEmpty()) return "Error: the content is required.";
+        if (content.length() > MAX_WRITE_CHARS) {
+            return "Error: the content is too long (max " + MAX_WRITE_CHARS + " characters).";
+        }
+        return writeText(ctx, path, content, true);
+    }
+
+    /* shared by write_file and append_file */
+    private static String writeText(Context ctx, String path, String content, boolean append) {
         File target;
         try {
             target = resolveFile(ctx, path);
@@ -2375,12 +2450,19 @@ public final class PhoneTools {
             return "Error: invalid path: " + path;
         }
         if (target.isDirectory()) return "Error: the path is a directory: " + target;
+        return writeFull(ctx, target, content.getBytes(java.nio.charset.StandardCharsets.UTF_8), append);
+    }
 
-        /* shared storage on Android 10+: non-media files are written through MediaStore */
+    /* shared storage on Android 10+: non-media files are written through MediaStore */
+    private static String writeFull(Context ctx, File target, byte[] bytes, boolean append) {
         if (android.os.Build.VERSION.SDK_INT >= 29 && !inAppDir(ctx, target)) {
             String relDir = sharedRelativeDir(target);
-            if (relDir != null) return writeViaMediaStore(ctx, target, relDir, content, append);
+            if (relDir != null) return writeViaMediaStore(ctx, target, relDir, bytes, append);
         }
+        return writeDirect(target, bytes, append);
+    }
+
+    private static String writeDirect(File target, byte[] bytes, boolean append) {
         try {
             File parent = target.getParentFile();
             if (parent != null && !parent.exists() && !parent.mkdirs() && !parent.isDirectory()) {
@@ -2388,7 +2470,7 @@ public final class PhoneTools {
             }
             boolean existed = target.exists();
             try (java.io.FileOutputStream fos = new java.io.FileOutputStream(target, append)) {
-                fos.write(content.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                fos.write(bytes);
             }
             return (existed ? (append ? "Appended " : "Wrote ") : "Created ")
                     + target.getAbsolutePath() + " (" + target.length() + " bytes)";
@@ -2399,9 +2481,236 @@ public final class PhoneTools {
         }
     }
 
+    private static final int MAX_READ_BYTES = 8 * 1024 * 1024;
+    private static final int DEFAULT_READ_CHARS = 20_000;
+    private static final int MAX_READ_CHARS = 200_000;
+
+    private static String readFile(Context ctx, JSONObject args) {
+        String path = args.optString("path", "").trim();
+        if (path.isEmpty()) return "Error: the path is required.";
+        int offset = Math.max(0, args.optInt("offset", 0));
+        int maxChars = Math.max(1, Math.min(MAX_READ_CHARS, args.optInt("max_chars", DEFAULT_READ_CHARS)));
+        File target;
+        try {
+            target = resolveFile(ctx, path);
+        } catch (IllegalArgumentException e) {
+            return "Error: invalid path: " + path;
+        }
+        if (target.isDirectory()) return "Error: the path is a directory: " + target;
+        if (target.isFile() && target.length() > MAX_READ_BYTES) {
+            return "Error: " + target.getName() + " is too large to read (" + target.length()
+                    + " bytes; max " + (MAX_READ_BYTES / (1024 * 1024)) + " MiB).";
+        }
+        byte[] data = readFileBytes(ctx, target);
+        if (data == null) {
+            return "Error: the file " + target.getAbsolutePath() + " does not exist or cannot be read.";
+        }
+        if (looksBinary(data)) {
+            return "Error: " + target.getName() + " looks like a binary file (" + data.length
+                    + " bytes); read_file only returns text.";
+        }
+        String text = new String(data, java.nio.charset.StandardCharsets.UTF_8);
+        if (text.isEmpty()) return "The file " + target.getAbsolutePath() + " is empty (0 bytes).";
+        if (offset >= text.length()) {
+            return "Error: offset " + offset + " is past the end of the file ("
+                    + text.length() + " characters).";
+        }
+        int end = Math.min(text.length(), offset + maxChars);
+        String part = text.substring(offset, end);
+        if (end >= text.length()) return part;
+        return part + "\n… (characters " + offset + "–" + end + " of " + text.length()
+                + "; call read_file again with offset=" + end + " to continue)";
+    }
+
+    /* bytes of a text file: direct read when the path is readable, otherwise (Android 10+,
+       files written through MediaStore) the copy in MediaStore */
+    private static byte[] readFileBytes(Context ctx, File target) {
+        if (target.isFile()) {
+            try (java.io.FileInputStream fis = new java.io.FileInputStream(target)) {
+                java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = fis.read(buf)) > 0) bos.write(buf, 0, n);
+                return bos.toByteArray();
+            } catch (Exception ignored) {
+                /* Android 10+ may hide the file: try MediaStore below */
+            }
+        }
+        if (ctx == null || android.os.Build.VERSION.SDK_INT < 29) return null;
+        byte[] data = readSharedDocument(ctx, target);
+        return data != null && data.length <= MAX_READ_BYTES ? data : null;
+    }
+
+    /* a text file has no NUL bytes in its first 4 KiB */
+    static boolean looksBinary(byte[] data) {
+        int n = Math.min(data.length, 4096);
+        for (int i = 0; i < n; i++) {
+            if (data[i] == 0) return true;
+        }
+        return false;
+    }
+
+    private static String truncFile(Context ctx, JSONObject args) {
+        String path = args.optString("path", "").trim();
+        if (path.isEmpty()) return "Error: the path is required.";
+        int keep = Math.max(0, args.optInt("bytes", 0));
+        File target;
+        try {
+            target = resolveFile(ctx, path);
+        } catch (IllegalArgumentException e) {
+            return "Error: invalid path: " + path;
+        }
+        if (target.isDirectory()) return "Error: the path is a directory: " + target;
+        byte[] data = readFileBytes(ctx, target);
+        if (data == null) {
+            return "Error: the file " + target.getAbsolutePath() + " does not exist or cannot be read.";
+        }
+        if (keep >= data.length) {
+            return "Nothing to truncate: " + target.getAbsolutePath() + " is " + data.length
+                    + " bytes (asked to keep " + keep + ").";
+        }
+        byte[] head = java.util.Arrays.copyOf(data, keep);
+        String out = writeFull(ctx, target, head, false);
+        if (out.startsWith("Error")) return out;
+        return "Truncated " + target.getAbsolutePath() + ": " + data.length + " → " + keep
+                + " bytes" + (keep == 0 ? " (the file is now empty)" : "");
+    }
+
+    private static String removeFile(Context ctx, JSONObject args) {
+        String path = args.optString("path", "").trim();
+        if (path.isEmpty()) return "Error: the path is required.";
+        File target;
+        try {
+            target = resolveFile(ctx, path);
+        } catch (IllegalArgumentException e) {
+            return "Error: invalid path: " + path;
+        }
+        if (target.isDirectory()) {
+            return "Error: the path is a directory: " + target + " (only files can be removed).";
+        }
+        boolean existed = target.isFile();
+        if (existed && target.delete()) return "Removed " + target.getAbsolutePath();
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            String relDir = sharedRelativeDir(target);
+            if (relDir != null) {
+                String out = removeViaMediaStore(ctx, target, relDir);
+                if (out != null) return out;
+            }
+        }
+        if (!existed) return "Error: the file " + target.getAbsolutePath() + " does not exist.";
+        return "Error: could not remove " + target.getAbsolutePath() + " (no permission).";
+    }
+
+    /* delete a file of the shared storage through MediaStore (Android 10+); null when the file
+       is not in MediaStore */
+    @android.annotation.TargetApi(29)
+    private static String removeViaMediaStore(Context ctx, File target, String relDir) {
+        android.content.ContentResolver cr = ctx.getContentResolver();
+        String lower = relDir.toLowerCase(java.util.Locale.ROOT);
+        Uri collection = lower.startsWith("documents/")
+                ? MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                : MediaStore.Downloads.EXTERNAL_CONTENT_URI;
+        Uri uri = findDocument(cr, collection, target.getName(), relDir);
+        if (uri == null) return null;
+        try {
+            int rows = cr.delete(uri, null, null);
+            if (rows > 0) return "Removed " + displayPath(relDir, target.getName());
+            return "Error: could not remove " + displayPath(relDir, target.getName()) + ".";
+        } catch (SecurityException e) {
+            return "Error: MongoIA may only delete files it created; "
+                    + displayPath(relDir, target.getName()) + " belongs to another app.";
+        } catch (Exception e) {
+            return "Error: could not remove " + displayPath(relDir, target.getName()) + " ("
+                    + e.getClass().getSimpleName() + ").";
+        }
+    }
+
+    private static final int MAX_LIST_ENTRIES = 300;
+
+    private static String listFiles(Context ctx, JSONObject args) {
+        String path = args.optString("path", "").trim();
+        int limit = Math.max(1, Math.min(MAX_LIST_ENTRIES, args.optInt("limit", 100)));
+        File dir;
+        try {
+            dir = resolveFile(ctx, path);
+        } catch (IllegalArgumentException e) {
+            return "Error: invalid path: " + path;
+        }
+        if (dir.isFile()) {
+            return "Error: " + dir.getAbsolutePath() + " is a file (" + dir.length()
+                    + " bytes), not a folder.";
+        }
+        /* folders first, then files, both by name; on Android 10+ the MediaStore query completes
+           the direct listing with the entries the app wrote through MediaStore */
+        java.util.TreeMap<String, Boolean> folders =
+                new java.util.TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        java.util.TreeMap<String, Long> files =
+                new java.util.TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        boolean exists = dir.isDirectory();
+        File[] direct = exists ? dir.listFiles() : null;
+        if (direct != null) {
+            for (File f : direct) {
+                if (f.isDirectory()) folders.put(f.getName(), Boolean.TRUE);
+                else files.put(f.getName(), f.length());
+            }
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 29 && ctx != null) {
+            mediaStoreFiles(ctx, dir, files);
+        }
+        if (!exists && folders.isEmpty() && files.isEmpty()) {
+            return "Error: the folder " + dir.getAbsolutePath() + " does not exist.";
+        }
+        if (folders.isEmpty() && files.isEmpty()) {
+            return "The folder " + dir.getAbsolutePath() + " is empty.";
+        }
+        int total = folders.size() + files.size();
+        StringBuilder sb = new StringBuilder("Files in ").append(dir.getAbsolutePath())
+                .append(" (").append(total).append(total == 1 ? " entry" : " entries").append("):\n");
+        int shown = 0;
+        for (String name : folders.keySet()) {
+            if (shown >= limit) break;
+            sb.append("- ").append(name).append("/ (folder)\n");
+            shown++;
+        }
+        for (java.util.Map.Entry<String, Long> e : files.entrySet()) {
+            if (shown >= limit) break;
+            sb.append("- ").append(e.getKey()).append(" (").append(e.getValue()).append(" bytes)\n");
+            shown++;
+        }
+        if (total > shown) sb.append("... and ").append(total - shown).append(" more\n");
+        sb.append("Use read_file (text) or analyze_image (images) with a path to open one.");
+        return sb.toString();
+    }
+
+    /* files of the folder in MediaStore (Android 10+), by name and exact RELATIVE_PATH */
+    @android.annotation.TargetApi(29)
+    private static void mediaStoreFiles(Context ctx, File dir, java.util.TreeMap<String, Long> files) {
+        String relDir = sharedRelativeDir(dir);
+        if (relDir == null) return;
+        String lower = relDir.toLowerCase(java.util.Locale.ROOT);
+        Uri collection;
+        if (lower.startsWith("download/")) {
+            collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI;
+        } else if (lower.startsWith("documents/")) {
+            collection = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+        } else {
+            return;
+        }
+        try (android.database.Cursor c = ctx.getContentResolver().query(collection,
+                new String[]{MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.SIZE},
+                MediaStore.MediaColumns.RELATIVE_PATH + "=?", new String[]{relDir}, null)) {
+            if (c == null) return;
+            while (c.moveToNext()) {
+                String name = c.getString(0);
+                if (name == null || name.isEmpty() || files.containsKey(name)) continue;
+                files.put(name, c.getLong(1));
+            }
+        } catch (Exception ignored) {}
+    }
+
     @android.annotation.TargetApi(29)
     private static String writeViaMediaStore(Context ctx, File target, String relDir,
-                                             String content, boolean append) {
+                                             byte[] bytes, boolean append) {
         String name = target.getName();
         String lower = relDir.toLowerCase(java.util.Locale.ROOT);
         Uri collection;
@@ -2415,7 +2724,6 @@ public final class PhoneTools {
         }
         try {
             android.content.ContentResolver cr = ctx.getContentResolver();
-            byte[] bytes = content.getBytes(java.nio.charset.StandardCharsets.UTF_8);
             Uri existing = findDocument(cr, collection, name, relDir);
             if (existing != null) {
                 if (append) {
@@ -2573,6 +2881,160 @@ public final class PhoneTools {
         if (files == null || files.length <= 30) return;
         java.util.Arrays.sort(files, java.util.Comparator.comparingLong(java.io.File::lastModified));
         for (int i = 0; i < files.length - 30; i++) files[i].delete();
+    }
+
+    /** A file shared to MongoIA from another app (Share sheet), copied into the chat cache. */
+    static final class SharedReceipt {
+        String name = "";
+        String mime = "";
+        Uri uri;
+        String error;
+    }
+
+    /*
+     * Receives a file shared from another app: reads it through its content:// URI (which the
+     * sharing app granted to MongoIA), copies it to cacheDir/shared (served by SharedFileProvider
+     * for the card and readable by read_file / analyze_image) and reports its name, MIME and
+     * new URI. Max MAX_SHARE_BYTES.
+     */
+    static SharedReceipt receiveShared(Context ctx, Uri source, String type) {
+        SharedReceipt r = new SharedReceipt();
+        try {
+            SourceInfo info = sharedSourceInfo(ctx, source);
+            /* The photo picker can hand over a cloud photo that is still being fetched (or a
+               file whose size the provider knows): read the stream again when fewer bytes
+               arrive than announced or an image comes out cut. */
+            byte[] data = null;
+            for (int attempt = 0; attempt < 4; attempt++) {
+                if (attempt > 0) {
+                    try { Thread.sleep(300); } catch (InterruptedException ignored) {}
+                }
+                data = readSharedBytes(ctx, source);
+                if (data == null) {
+                    r.error = "the shared file could not be opened";
+                    return r;
+                }
+                if (data.length > MAX_SHARE_BYTES) {
+                    r.error = "the shared file is too large (max 16 MiB)";
+                    return r;
+                }
+                boolean shortRead = info.size > 0 && data.length < info.size;
+                boolean cutImage = detectImageMime(data) != null && !imageLooksComplete(data);
+                if (!shortRead && !cutImage) break;
+            }
+            boolean shortRead = info.size > 0 && data.length < info.size;
+            boolean cutImage = detectImageMime(data) != null && !imageLooksComplete(data);
+            if (shortRead || cutImage) {
+                r.error = "the file arrived incomplete ("
+                        + data.length + (info.size > 0 ? " of " + info.size : "") + " bytes"
+                        + (cutImage ? ", the image is cut" : "")
+                        + "); try again or pick another file";
+                return r;
+            }
+            File dir = SharedFileProvider.dir(ctx);
+            File copy = uniqueFile(dir, info.name);
+            try (java.io.FileOutputStream fos = new java.io.FileOutputStream(copy)) {
+                fos.write(data);
+            }
+            pruneSharedFiles(dir);
+            r.name = copy.getName();
+            r.mime = (type != null && !type.isEmpty() && !"*/*".equals(type) && type.contains("/"))
+                    ? type : SharedFileProvider.mimeOf(r.name);
+            r.uri = SharedFileProvider.uriFor(copy);
+            return r;
+        } catch (Exception e) {
+            r.error = e.getClass().getSimpleName()
+                    + (e.getMessage() == null ? "" : ": " + e.getMessage());
+            return r;
+        }
+    }
+
+    private static final class SourceInfo {
+        String name = "";
+        long size = -1;
+    }
+
+    /* name and size of the shared/picked document, from the provider when it reports them */
+    private static SourceInfo sharedSourceInfo(Context ctx, Uri uri) {
+        SourceInfo info = new SourceInfo();
+        try (android.database.Cursor c = ctx.getContentResolver().query(uri,
+                new String[]{android.provider.OpenableColumns.DISPLAY_NAME,
+                        android.provider.OpenableColumns.SIZE}, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                int nameCol = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME);
+                int sizeCol = c.getColumnIndex(android.provider.OpenableColumns.SIZE);
+                if (nameCol >= 0 && !c.isNull(nameCol)) {
+                    String n = c.getString(nameCol);
+                    if (n != null && !n.trim().isEmpty()) info.name = n.trim();
+                }
+                if (sizeCol >= 0 && !c.isNull(sizeCol)) info.size = c.getLong(sizeCol);
+            }
+        } catch (Exception ignored) {}
+        if (info.name.isEmpty()) {
+            String seg = uri.getLastPathSegment();
+            info.name = seg == null || seg.trim().isEmpty() ? "shared" : seg;
+        }
+        return info;
+    }
+
+    private static byte[] readSharedBytes(Context ctx, Uri source) throws Exception {
+        try (java.io.InputStream in = ctx.getContentResolver().openInputStream(source)) {
+            if (in == null) return null;
+            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                bos.write(buf, 0, n);
+                if (bos.size() > MAX_SHARE_BYTES) break;   /* flagged by the length */
+            }
+            return bos.toByteArray();
+        }
+    }
+
+    /* True when a known image format ends where it should: a JPEG needs its EOI marker after
+       the scan data (the entropy data escapes 0xFF, so an unstuffed FFD9 is only the EOI), a
+       PNG its IEND chunk, a GIF its trailer and a WebP a RIFF size that fits the file. Anything
+       that is not one of these images passes. */
+    static boolean imageLooksComplete(byte[] b) {
+        if (b == null) return false;
+        String mime = detectImageMime(b);
+        if (mime == null) return true;
+        if ("image/jpeg".equals(mime)) {
+            int i = 2;
+            while (i + 3 < b.length) {
+                if ((b[i] & 0xFF) != 0xFF) return false;
+                int m = b[i + 1] & 0xFF;
+                if (m == 0xDA) {   /* SOS: look for the EOI in the scan data */
+                    for (int j = i + 2; j < b.length - 1; j++) {
+                        if ((b[j] & 0xFF) == 0xFF && (b[j + 1] & 0xFF) == 0xD9) return true;
+                    }
+                    return false;
+                }
+                if (m == 0xD8 || m == 0x01 || (m >= 0xD0 && m <= 0xD7)) {
+                    i += 2;
+                    continue;
+                }
+                int len = ((b[i + 2] & 0xFF) << 8) | (b[i + 3] & 0xFF);
+                if (len < 2) return false;
+                i += 2 + len;
+            }
+            return false;
+        }
+        if ("image/png".equals(mime)) {
+            for (int i = Math.max(0, b.length - 32); i + 4 <= b.length; i++) {
+                if (b[i] == 'I' && b[i + 1] == 'E' && b[i + 2] == 'N' && b[i + 3] == 'D') return true;
+            }
+            return false;
+        }
+        if ("image/gif".equals(mime)) {
+            return b.length > 0 && (b[b.length - 1] & 0xFF) == 0x3B;
+        }
+        if ("image/webp".equals(mime)) {
+            long riff = (b[4] & 0xFFL) | ((b[5] & 0xFFL) << 8)
+                    | ((b[6] & 0xFFL) << 16) | ((b[7] & 0xFFL) << 24);
+            return riff + 8 <= b.length;
+        }
+        return true;
     }
 
     /* ------------------------------ show_formula ------------------------------ */

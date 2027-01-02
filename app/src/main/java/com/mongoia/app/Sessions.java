@@ -46,6 +46,10 @@ public final class Sessions {
         /* pending task list of this conversation: [{"text":…,"done":…}, …]; it lives and dies
            with the session (a new session starts with no tasks and an old one brings its own) */
         public JSONArray todo = new JSONArray();
+        /* what the chat on screen showed, entry by entry (questions, answers, tool lines, file
+           cards, images, formulas): it is NOT what goes to the API (that is `messages`), it is
+           what makes a restored conversation look exactly as it was when it was created */
+        public JSONArray log = new JSONArray();
         /* deleted while a request was still running: its commit must not write it back */
         boolean deleted;
     }
@@ -155,6 +159,14 @@ public final class Sessions {
         return String.valueOf(id);
     }
 
+    /** Appends one entry to the chat log of the session in use (thread-safe). */
+    public static synchronized void logAdd(JSONObject entry) {
+        if (entry == null) return;
+        Session s = active();
+        if (s.log == null) s.log = new JSONArray();
+        s.log.put(entry);
+    }
+
     /** true when the session in use is the given one. */
     public static synchronized boolean isActive(String id) {
         return active != null && active.id.equals(id);
@@ -202,6 +214,7 @@ public final class Sessions {
             o.put("updated", s.updated);
             o.put("messages", s.messages);
             o.put("todo", s.todo == null ? new JSONArray() : s.todo);
+            o.put("log", s.log == null ? new JSONArray() : s.log);
             File f = new File(dir(ctx), s.id + ".json");
             try (FileOutputStream fos = new FileOutputStream(f)) {
                 fos.write(o.toString().getBytes(StandardCharsets.UTF_8));
@@ -274,6 +287,8 @@ public final class Sessions {
                 if (msgs != null) s.messages = msgs;
                 JSONArray todo = o.optJSONArray("todo");
                 if (todo != null) s.todo = todo;
+                JSONArray log = o.optJSONArray("log");
+                if (log != null) s.log = log;
                 out.add(s);
             } catch (Exception ignored) {
             }

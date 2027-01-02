@@ -23,6 +23,8 @@ import android.widget.ImageButton;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import org.json.JSONObject;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -37,6 +39,12 @@ public class MainActivity extends Activity {
     private static final int REQ_IMAGES = 1003;
     private static final int REQ_SPEECH = 1004;
     private static final int REQ_ROLE = 1005;
+    private static final int REQ_PICK_FILE = 1006;
+    private static final int REQ_PICK_PHOTO = 1007;
+
+    /* files picked with the clip (or its screenshot) that travel with the next question:
+       {name, absolute path, mime} */
+    private final java.util.List<String[]> pendingAttachments = new java.util.ArrayList<>();
 
     private GLSurfaceView surface;
     private FrameLayout rootView;
@@ -123,6 +131,9 @@ public class MainActivity extends Activity {
     private boolean streamRenderScheduled = false;
     /* the restored conversation is scrolled to the newest line once the chat is shown */
     private boolean scrollToBottomOnShow = false;
+    /* true while restoreChatLog() is rebuilding the log from the session: the entries are not
+       recorded again */
+    private boolean restoringLog = false;
     private static final long STREAM_RENDER_MS = 120;
     /* the chat log on screen keeps only its last MAX_LOG_CHARS characters */
     private static final int MAX_LOG_CHARS = 20000;
@@ -314,11 +325,24 @@ public class MainActivity extends Activity {
         input.setBackgroundColor(Color.TRANSPARENT);
         FrameLayout.LayoutParams inLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        inLp.setMargins(0, 0, dp(44), 0);
+        inLp.setMargins(dp(44), 0, dp(44), 0);
         inputBox.addView(input, inLp);
         /* holding on the text box also records (a short tap still focuses and types) */
         inputBox.setOnTouchListener(recordOnLog);
         input.setOnTouchListener(recordOnLog);
+
+        /* the clip on the left of the text box: attach a file, a photo or a screenshot */
+        ImageButton attachBtn = new ImageButton(this);
+        attachBtn.setImageResource(R.drawable.ic_attach);
+        attachBtn.setContentDescription(getString(R.string.attach));
+        attachBtn.setBackgroundColor(Color.TRANSPARENT);
+        attachBtn.setScaleType(android.widget.ImageView.ScaleType.CENTER_INSIDE);
+        attachBtn.setColorFilter(Color.parseColor("#AAAAAA"));
+        FrameLayout.LayoutParams attachLp = new FrameLayout.LayoutParams(dp(40), dp(40),
+                Gravity.START | Gravity.CENTER_VERTICAL);
+        attachLp.setMargins(dp(4), 0, 0, 0);
+        inputBox.addView(attachBtn, attachLp);
+        attachBtn.setOnClickListener(v -> showAttachMenu());
 
         sendBtn = new ImageButton(this);
         sendBtn.setImageResource(android.R.drawable.ic_menu_send);
@@ -427,6 +451,7 @@ public class MainActivity extends Activity {
         restoreChatLog(Sessions.resumeLast(this));
         PhoneTools.syncTodoList();
         handleAssistIntent(getIntent());
+        handleShareIntent(getIntent());
     }
 
     @Override
@@ -434,6 +459,102 @@ public class MainActivity extends Activity {
         super.onNewIntent(intent);
         setIntent(intent);
         handleAssistIntent(intent);
+        handleShareIntent(intent);
+    }
+
+    /* Files and text shared from other apps (the system share sheet → MongoIA): a shared file
+       is copied into the chat cache, shown as its card and sent to the assistant with its path;
+       shared text goes into the text box so the user can add a question before sending. */
+    private void handleShareIntent(android.content.Intent intent) {
+        if (intent == null || !android.content.Intent.ACTION_SEND.equals(intent.getAction())) return;
+        android.net.Uri stream = intent.getParcelableExtra(android.content.Intent.EXTRA_STREAM);
+        CharSequence text = intent.getCharSequenceExtra(android.content.Intent.EXTRA_TEXT);
+        String type = intent.getType();
+        /* consumed: a configuration change or a restart must not share it again */
+        intent.setAction(android.content.Intent.ACTION_MAIN);
+        setChatVisible(true);
+        if (stream != null) {
+            shareFileToAssistant(stream, type, text);
+        } else if (text != null && text.toString().trim().length() > 0) {
+            String shared = text.toString().trim();
+            String cur = input.getText().toString().trim();
+            input.setText(cur.isEmpty() ? shared : cur + " " + shared);
+            input.setSelection(input.getText().length());
+            input.requestFocus();
+        }
+    }
+
+    private void shareFileToAssistant(android.net.Uri source, String type, CharSequence caption) {
+        PhoneTools.SharedReceipt r = PhoneTools.receiveShared(this, source, type);
+        if (r.error != null) {
+            appendLog(getString(R.string.error_prefix) + r.error);
+            return;
+        }
+        /* like a file attached with the clip: the card in the chat and the file waits for the
+           next question (it travels in the hidden meta line of the message) */
+        addPendingAttachment(r);
+        String extra = caption == null ? "" : caption.toString().trim();
+        if (!extra.isEmpty()) {
+            String cur = input.getText().toString().trim();
+            input.setText(cur.isEmpty() ? extra : cur + " " + extra);
+            input.setSelection(input.getText().length());
+        }
+        input.requestFocus();
+    }
+
+    /* The clip menu: a file (system picker) or a photo (galleries / photo picker). What is
+       picked becomes a card in the chat and travels with the next question (its path goes in
+       the message so the model can open it). */
+    private void showAttachMenu() {
+        String[] items = {getString(R.string.attach_file), getString(R.string.attach_photo)};
+        new android.app.AlertDialog.Builder(this)
+                .setItems(items, (d, which) -> pickFile(which == 1))
+                .show();
+    }
+
+    private void pickFile(boolean photo) {
+        android.content.Intent i;
+        if (photo) {
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+                i = new android.content.Intent(android.provider.MediaStore.ACTION_PICK_IMAGES);
+            } else {
+                i = new android.content.Intent(android.content.Intent.ACTION_GET_CONTENT)
+                        .addCategory(android.content.Intent.CATEGORY_OPENABLE)
+                        .setType("image/*");
+            }
+        } else {
+            i = new android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT)
+                    .addCategory(android.content.Intent.CATEGORY_OPENABLE)
+                    .setType("*/*");
+        }
+        try {
+            startActivityForResult(i, photo ? REQ_PICK_PHOTO : REQ_PICK_FILE);
+        } catch (Exception e) {
+            appendLog(getString(R.string.error_prefix) + e.getClass().getSimpleName());
+        }
+    }
+
+    /* a file chosen with the clip: copied to the chat cache (same as a shared file), shown as
+       its card and kept for the next question */
+    private void attachPickedUri(android.net.Uri uri, String type) {
+        String mime = type;
+        if (mime == null) {
+            try {
+                mime = getContentResolver().getType(uri);
+            } catch (Exception ignored) {}
+        }
+        PhoneTools.SharedReceipt r = PhoneTools.receiveShared(this, uri, mime);
+        if (r.error != null) {
+            appendLog(getString(R.string.error_prefix) + r.error);
+            return;
+        }
+        addPendingAttachment(r);
+    }
+
+    private void addPendingAttachment(PhoneTools.SharedReceipt r) {
+        appendFileCard(r.name, r.mime, r.uri.toString());
+        String path = new java.io.File(SharedFileProvider.dir(this), r.name).getAbsolutePath();
+        pendingAttachments.add(new String[]{r.name, path, r.mime});
     }
 
     /* Invoked as the phone's digital assistant: show the chat, take the assist data the system
@@ -475,53 +596,71 @@ public class MainActivity extends Activity {
     /* Thumbnail inside the chat log; tapping it opens the image file in the phone's viewer */
     private void appendImageThumbnail(byte[] data, String caption) {
         try {
-            android.graphics.BitmapFactory.Options bounds = new android.graphics.BitmapFactory.Options();
-            bounds.inJustDecodeBounds = true;
-            android.graphics.BitmapFactory.decodeByteArray(data, 0, data.length, bounds);
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return;
-
-            int maxH = dp(110);
-            int maxW = dp(200);
-            int sample = 1;
-            while ((bounds.outHeight / sample) > maxH * 2 || (bounds.outWidth / sample) > maxW * 2) {
-                sample *= 2;
-            }
-            android.graphics.BitmapFactory.Options opts = new android.graphics.BitmapFactory.Options();
-            opts.inSampleSize = sample;
-            android.graphics.Bitmap bmp =
-                    android.graphics.BitmapFactory.decodeByteArray(data, 0, data.length, opts);
-            if (bmp == null) return;
-
-            float scale = Math.min(1f, Math.min((float) maxW / bmp.getWidth(), (float) maxH / bmp.getHeight()));
-            int w = Math.max(1, Math.round(bmp.getWidth() * scale));
-            int h = Math.max(1, Math.round(bmp.getHeight() * scale));
-            android.graphics.Bitmap thumb = android.graphics.Bitmap.createScaledBitmap(bmp, w, h, true);
-
+            android.graphics.Bitmap thumb = thumbnailBitmap(data);
+            if (thumb == null) return;
             final android.net.Uri uri = saveShownImage(data);
-
-            logContent.append('\n');
-            int start = logContent.length();
-            logContent.append(" ");
-            logContent.setSpan(new FadeImageSpan(this, thumb),
-                    start, start + 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            drawImageThumb(thumb, uri, caption);
             if (uri != null) {
-                logContent.setSpan(new android.text.style.ClickableSpan() {
-                    @Override public void onClick(View widget) {
-                        openImageFile(uri);
-                    }
-                    @Override public void updateDrawState(android.text.TextPaint ds) {
-                        ds.setUnderlineText(false);
-                    }
-                }, start, start + 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                try {
+                    String file = uri.getLastPathSegment();
+                    logRecord(new org.json.JSONObject().put("t", "img")
+                            .put("f", file == null ? "" : file)
+                            .put("c", caption == null ? "" : caption));
+                } catch (Exception ignored) {}
             }
-            logContent.append('\n');
-            /* the thumbnail sits alone on its line: centre it (paragraph span over the whole line) */
-            logContent.setSpan(new android.text.style.AlignmentSpan.Standard(
-                            android.text.Layout.Alignment.ALIGN_CENTER),
-                    start, logContent.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            if (caption != null && !caption.trim().isEmpty()) logContent.append(caption.trim()).append('\n');
-            refreshLog();
         } catch (Exception ignored) {}
+    }
+
+    /* the bitmap of an image scaled down to 200x110 dp at most, or null when it cannot be read */
+    private android.graphics.Bitmap thumbnailBitmap(byte[] data) {
+        android.graphics.BitmapFactory.Options bounds = new android.graphics.BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        android.graphics.BitmapFactory.decodeByteArray(data, 0, data.length, bounds);
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null;
+
+        int maxH = dp(110);
+        int maxW = dp(200);
+        int sample = 1;
+        while ((bounds.outHeight / sample) > maxH * 2 || (bounds.outWidth / sample) > maxW * 2) {
+            sample *= 2;
+        }
+        android.graphics.BitmapFactory.Options opts = new android.graphics.BitmapFactory.Options();
+        opts.inSampleSize = sample;
+        android.graphics.Bitmap bmp =
+                android.graphics.BitmapFactory.decodeByteArray(data, 0, data.length, opts);
+        if (bmp == null) return null;
+
+        float scale = Math.min(1f, Math.min((float) maxW / bmp.getWidth(), (float) maxH / bmp.getHeight()));
+        int w = Math.max(1, Math.round(bmp.getWidth() * scale));
+        int h = Math.max(1, Math.round(bmp.getHeight() * scale));
+        return android.graphics.Bitmap.createScaledBitmap(bmp, w, h, true);
+    }
+
+    /* a thumbnail on its own centred line, tappable to open the image file */
+    private void drawImageThumb(android.graphics.Bitmap thumb, final android.net.Uri uri, String caption) {
+        logContent.append('\n');
+        int start = logContent.length();
+        logContent.append(" ");
+        logContent.setSpan(new FadeImageSpan(this, thumb),
+                start, start + 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        if (uri != null) {
+            logContent.setSpan(new android.text.style.ClickableSpan() {
+                @Override public void onClick(View widget) {
+                    openImageFile(uri);
+                }
+                @Override public void updateDrawState(android.text.TextPaint ds) {
+                    ds.setUnderlineText(false);
+                }
+            }, start, start + 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        logContent.append('\n');
+        /* the thumbnail sits alone on its line: centre it (paragraph span over the whole line) */
+        logContent.setSpan(new android.text.style.AlignmentSpan.Standard(
+                        android.text.Layout.Alignment.ALIGN_CENTER),
+                start, logContent.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        if (caption != null && !caption.trim().isEmpty()) logContent.append(caption.trim()).append('\n');
+        refreshLogIfLive();
+        scrollLogToBottom();
     }
 
     /* Called from the tools thread (show_formula): draws the formula and adds it to the chat */
@@ -534,7 +673,10 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             return e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
         }
-        runOnUiThread(() -> appendFormula(bmp));
+        runOnUiThread(() -> {
+            appendFormula(bmp);
+            logRecord(logEntry("formula", "s", latex));
+        });
         return null;
     }
 
@@ -570,7 +712,8 @@ public class MainActivity extends Activity {
             logContent.setSpan(new android.text.style.AlignmentSpan.Standard(
                             android.text.Layout.Alignment.ALIGN_CENTER),
                     start, logContent.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            refreshLog();
+            refreshLogIfLive();
+            scrollLogToBottom();
         } catch (Exception e) {
             android.util.Log.i("MongoIA", "formula not added: " + e);
         }
@@ -631,10 +774,25 @@ public class MainActivity extends Activity {
                             android.text.Layout.Alignment.ALIGN_CENTER),
                     start, nameEnd, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             logContent.append('\n');
-            refreshLog();
+            try {
+                logRecord(new org.json.JSONObject().put("t", "file")
+                        .put("n", displayName)
+                        .put("m", mime == null ? "" : mime)
+                        .put("u", uriStr == null ? "" : uriStr));
+            } catch (Exception ignored) {}
+            refreshLogIfLive();
+            scrollLogToBottom();
         } catch (Exception e) {
             android.util.Log.i("MongoIA", "file card not added: " + e);
         }
+    }
+
+    /* Content inserted by a tool (a file card, a formula, an image) always ends at the newest
+       line of the chat: the scroll goes to the bottom even when the log was not detected at
+       the bottom just before the insert (otherwise the card stays below the visible area). */
+    private void scrollLogToBottom() {
+        if (logScroll == null) return;
+        logScroll.post(() -> logScroll.fullScroll(View.FOCUS_DOWN));
     }
 
     /* the chooser intent that shows the system dialog to pick an app for the file */
@@ -1535,9 +1693,30 @@ public class MainActivity extends Activity {
         return Color.WHITE;
     }
 
+    /* The chat log on screen is saved with the session (Sessions.Session.log) so a restored
+       conversation looks the same: these helpers record every visible entry. While the log is
+       being rebuilt from them (restoreChatLog) nothing is recorded. */
+    private void logRecord(org.json.JSONObject entry) {
+        if (restoringLog || entry == null) return;
+        Sessions.logAdd(entry);
+    }
+
+    private static org.json.JSONObject logEntry(String type, String key, String value) {
+        try {
+            return new org.json.JSONObject().put("t", type).put(key, value == null ? "" : value);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private void refreshLogIfLive() {
+        if (!restoringLog) refreshLog();
+    }
+
     private void appendLog(String line) {
+        logRecord(logEntry("line", "s", line));
         logContent.append(line).append('\n');
-        refreshLog();
+        refreshLogIfLive();
     }
 
     /* one very small white line per tool call, in words a non-technical user understands
@@ -1545,30 +1724,120 @@ public class MainActivity extends Activity {
     private void appendToolCall(String name, String arguments) {
         String line = ToolChat.describe(this, name, arguments);
         if (line == null || line.isEmpty()) return;
+        try {
+            logRecord(new org.json.JSONObject().put("t", "tool")
+                    .put("n", name == null ? "" : name)
+                    .put("a", arguments == null ? "" : arguments));
+        } catch (Exception ignored) {}
         int start = logContent.length();
         logContent.append(line);
         logContent.setSpan(new android.text.style.RelativeSizeSpan(0.55f),
                 start, logContent.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         logContent.append('\n');
-        refreshLog();
+        refreshLogIfLive();
     }
 
     /* question in grey, answer in white with rendered Markdown */
     private void appendQuestion(String q) {
+        logRecord(logEntry("q", "s", q));
         logContent.append('\n');
         int start = logContent.length();
         logContent.append(q);
         logContent.setSpan(new android.text.style.ForegroundColorSpan(Color.parseColor("#FFD54F")),
                 start, logContent.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         logContent.append('\n');
-        refreshLog();
+        refreshLogIfLive();
     }
 
-    /* The chat of the resumed session (restart / update): the same questions and answers the
-       live chat showed, so the user sees the conversation continue. */
+    /* The chat of the resumed session (restart / update): the saved chat log is replayed entry
+       by entry (questions, answers, tool lines, file cards, images, formulas) so the
+       conversation looks exactly as it was; sessions saved by older versions have no log and
+       are rebuilt from their messages. */
     private void restoreChatLog(Sessions.Session s) {
         logContent.clear();
         if (s == null) return;
+        restoringLog = true;
+        try {
+            List<JSONObject> entries = new ArrayList<>();
+            if (s.log != null) {
+                for (int i = 0; i < s.log.length(); i++) {
+                    JSONObject e = s.log.optJSONObject(i);
+                    if (e != null) entries.add(e);
+                }
+            }
+            if (!entries.isEmpty()) {
+                for (JSONObject e : entries) {
+                    switch (e.optString("t", "")) {
+                        case "q":
+                            appendQuestion(e.optString("s", ""));
+                            break;
+                        case "a": {
+                            String md = e.optString("s", "");
+                            if (!md.isEmpty()) {
+                                logContent.append(Markdown.render(md));
+                                logContent.append('\n');
+                            }
+                            break;
+                        }
+                        case "line":
+                            appendLog(e.optString("s", ""));
+                            break;
+                        case "tool":
+                            appendToolCall(e.optString("n", ""), e.optString("a", ""));
+                            break;
+                        case "file":
+                            appendFileCard(e.optString("n", ""), e.optString("m", ""),
+                                    e.optString("u", ""));
+                            break;
+                        case "img":
+                            restoreImageEntry(e);
+                            break;
+                        case "formula":
+                            showFormula(e.optString("s", ""));
+                            break;
+                        default:
+                            break;
+                    }
+                }
+            } else {
+                restoreChatLogFromMessages(s);
+            }
+        } finally {
+            restoringLog = false;
+        }
+        if (logContent.length() == 0) return;
+        refreshLog();
+        scrollToBottomOnShow = true;
+    }
+
+    /* a thumbnail of the saved log: its file is in cacheDir/shown (pruned old ones may be gone;
+       the caption is kept as a line then) */
+    private void restoreImageEntry(JSONObject e) {
+        try {
+            String file = e.optString("f", "");
+            String caption = e.optString("c", "");
+            if (file.isEmpty()) return;
+            java.io.File f = new java.io.File(SharedImageProvider.dir(this), file);
+            if (!f.isFile()) {
+                if (!caption.trim().isEmpty()) appendLog(caption.trim());
+                return;
+            }
+            byte[] data;
+            try (java.io.FileInputStream fis = new java.io.FileInputStream(f)) {
+                java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = fis.read(buf)) > 0) bos.write(buf, 0, n);
+                data = bos.toByteArray();
+            }
+            android.graphics.Bitmap thumb = thumbnailBitmap(data);
+            if (thumb == null) return;
+            drawImageThumb(thumb, SharedImageProvider.uriFor(f), caption);
+        } catch (Exception ignored) {}
+    }
+
+    /* sessions saved before the chat log existed: only the questions and answers on disk */
+    private void restoreChatLogFromMessages(Sessions.Session s) {
         for (int i = 0; i < s.messages.length(); i++) {
             org.json.JSONObject m = s.messages.optJSONObject(i);
             if (m == null) continue;
@@ -1591,9 +1860,6 @@ public class MainActivity extends Activity {
                 logContent.append('\n');
             }
         }
-        if (logContent.length() == 0) return;
-        refreshLog();
-        scrollToBottomOnShow = true;
     }
 
     /* streaming answer: replaces the trailing part with the rendered Markdown, at most every
@@ -1662,6 +1928,12 @@ public class MainActivity extends Activity {
         logContent.append(Markdown.render(md));
         logContent.append('\n');
         streamStart = -1;
+        if (md != null && !md.isEmpty()) {
+            logRecord(logEntry("a", "s", md));
+            /* the turn was committed before the answer came to the screen: save the chat log
+               with the answer too */
+            Sessions.saveActive(this);
+        }
         refreshLog();
     }
 
@@ -1670,10 +1942,29 @@ public class MainActivity extends Activity {
     }
 
     private void send(boolean fromVoice) {
-        final String q = input.getText().toString().trim();
-        if (q.isEmpty()) return;
+        String typed = input.getText().toString().trim();
+        boolean hasFiles = !pendingAttachments.isEmpty();
+        if (typed.isEmpty() && !hasFiles) return;
         input.setText("");
-        appendQuestion(q);
+        /* the attached files travel in the hidden meta line of the user message, never in the
+           visible question: the chat shows only what the user typed (or "Attached file") */
+        String attached = "";
+        if (hasFiles) {
+            StringBuilder sb = new StringBuilder();
+            for (String[] a : pendingAttachments) {
+                if (sb.length() > 0) sb.append("; ");
+                sb.append(a[0]).append(" (").append(a[2]).append(", path: ").append(a[1]).append(")");
+            }
+            attached = sb.toString();
+            pendingAttachments.clear();
+        }
+        ask(typed, typed.isEmpty() ? getString(R.string.attached_file) : typed, attached, fromVoice);
+    }
+
+    /* sends a question to the model: `q` is what the model receives, `shown` what the chat
+       prints and `attached` the files attached to it ("name (mime, path: ...); ...") */
+    private void ask(final String q, String shown, String attached, boolean fromVoice) {
+        appendQuestion(shown);
 
         /* a new question is asked: its answer is spoken again (the user's talk-to-mute only
            silenced the previous one) */
@@ -1687,7 +1978,8 @@ public class MainActivity extends Activity {
         /* the send arrow becomes the red stop square while the answer comes */
         requestActive = true;
         setStopIcon(true);
-        DeepSeekClient.ask(this, q, fromVoice, this::locationForQuestion, new DeepSeekClient.Callback() {
+        DeepSeekClient.ask(this, q, fromVoice, this::locationForQuestion, attached,
+                new DeepSeekClient.Callback() {
             @Override
             public void onPartial(String text) {
                 runOnUiThread(() -> {
@@ -1733,6 +2025,7 @@ public class MainActivity extends Activity {
                     clearStreamAnswer();
                     resetSpeech();
                     appendLog(getString(R.string.error_prefix) + message);
+                    Sessions.saveActive(MainActivity.this);
                 });
             }
         });
@@ -1762,12 +2055,17 @@ public class MainActivity extends Activity {
         DeepSeekClient.cancel();
         setThinkingGL(0f);
         resetSpeech();
+        String partial = pendingStreamMd != null ? pendingStreamMd : lastRenderedMd;
         if (pendingStreamMd != null) {
             streamRenderNow(pendingStreamMd);
         }
         resetStreamRender();
         lastStreamMd = null;
         streamStart = -1;
+        if (partial != null && !partial.trim().isEmpty()) {
+            logRecord(logEntry("a", "s", partial));
+            Sessions.saveActive(this);
+        }
         refreshLog();
         setStopIcon(false);
     }
@@ -2036,6 +2334,11 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, android.content.Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_PICK_FILE || requestCode == REQ_PICK_PHOTO) {
+            if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+            attachPickedUri(data.getData(), null);
+            return;
+        }
         if (requestCode != REQ_SPEECH) return;
         if (resultCode != RESULT_OK || data == null) return; /* cancelled */
         ArrayList<String> list = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
@@ -2465,6 +2768,7 @@ public class MainActivity extends Activity {
         DeepSeekClient.resetHistory(this);
         resetSpeech();
         cancelRecording();
+        pendingAttachments.clear();
         logContent.clear();
         resetStreamRender();
         streamStart = -1;

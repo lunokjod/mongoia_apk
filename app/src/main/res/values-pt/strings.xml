@@ -16,6 +16,10 @@
     <string name="save">Guardar</string>
     <string name="cancel">Cancelar</string>
     <string name="error_prefix">Erro: </string>
+    <string name="attach">Anexar</string>
+    <string name="attach_file">Ficheiro</string>
+    <string name="attach_photo">Foto</string>
+    <string name="attached_file">Ficheiro anexado</string>
     <string name="speech_not_available">O reconhecimento de voz não está disponível neste dispositivo.</string>
     <string name="mic_permission_denied">Permissão do microfone negada.</string>
     <string name="no_heard">Não o ouvi bem.</string>
@@ -65,6 +69,11 @@
     <string name="tc_show_image">A mostrar uma imagem</string>
     <string name="tc_show_formula">Desenhar uma fórmula</string>
     <string name="tc_write_file">Escrever um ficheiro</string>
+    <string name="tc_read_file">Ler um ficheiro</string>
+    <string name="tc_append_file">Adicionar a um ficheiro</string>
+    <string name="tc_trunc_file">Truncar um ficheiro</string>
+    <string name="tc_remove_file">Eliminar um ficheiro</string>
+    <string name="tc_list_files">Listar ficheiros</string>
     <string name="tc_show_file">Mostrar um ficheiro</string>
     <string name="tc_ask_user">Fazer uma pergunta</string>
     <string name="tc_ask_user_q">Perguntar: %1$s</string>

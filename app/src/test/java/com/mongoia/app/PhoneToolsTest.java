@@ -166,6 +166,51 @@ public class PhoneToolsTest {
         assertNull(PhoneTools.detectImageMime(null));
     }
 
+    private static byte[] fakeJpeg(boolean withEoi, boolean withThumbnail) {
+        java.io.ByteArrayOutputStream b = new java.io.ByteArrayOutputStream();
+        b.write(0xFF); b.write(0xD8);                                   /* SOI */
+        if (withThumbnail) {                                             /* APP1 with a tiny JPEG */
+            b.write(0xFF); b.write(0xE1); b.write(0x00); b.write(0x08);
+            b.write(0xFF); b.write(0xD8); b.write(0xFF); b.write(0xD9);
+            b.write(0x00); b.write(0x00);
+        }
+        b.write(0xFF); b.write(0xDA); b.write(0x00); b.write(0x04);       /* SOS, len 4 */
+        b.write(0x00); b.write(0x00);
+        b.write(0x01); b.write(0x02); b.write(0xFF); b.write(0x00);       /* scan data with 0xFF00 */
+        if (withEoi) { b.write(0xFF); b.write(0xD9); }
+        return b.toByteArray();
+    }
+
+    @Test
+    public void imagesMustEndWhereTheyShould() {
+        /* JPEG: the EOI has to come after the scan data, not inside an EXIF thumbnail */
+        assertTrue(PhoneTools.imageLooksComplete(fakeJpeg(true, false)));
+        assertFalse(PhoneTools.imageLooksComplete(fakeJpeg(false, false)));
+        assertTrue(PhoneTools.imageLooksComplete(fakeJpeg(true, true)));
+        assertFalse(PhoneTools.imageLooksComplete(fakeJpeg(false, true)));
+
+        /* PNG: the IEND chunk closes it */
+        byte[] png = {(byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0,
+                0, 0, 0, 0, 'I', 'E', 'N', 'D', (byte) 0xAE, 0x42, 0x60, (byte) 0x82};
+        assertTrue(PhoneTools.imageLooksComplete(png));
+        byte[] cutPng = java.util.Arrays.copyOf(png, png.length - 8);
+        assertFalse(PhoneTools.imageLooksComplete(cutPng));
+
+        /* GIF: trailer byte 0x3B */
+        byte[] gif = {'G', 'I', 'F', '8', '9', 'a', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x3B};
+        assertTrue(PhoneTools.imageLooksComplete(gif));
+        assertFalse(PhoneTools.imageLooksComplete(java.util.Arrays.copyOf(gif, gif.length - 1)));
+
+        /* WebP: the RIFF size must fit in the file */
+        byte[] webp = {'R', 'I', 'F', 'F', 12, 0, 0, 0, 'W', 'E', 'B', 'P', 0, 0, 0, 0, 0, 0, 0, 0};
+        assertTrue(PhoneTools.imageLooksComplete(webp));
+        assertFalse(PhoneTools.imageLooksComplete(java.util.Arrays.copyOf(webp, 14)));
+
+        /* anything that is not one of these images passes; null is refused */
+        assertTrue(PhoneTools.imageLooksComplete("hola que tal".getBytes()));
+        assertFalse(PhoneTools.imageLooksComplete(null));
+    }
+
     /* ------------------------------ ask_user ------------------------------ */
 
     @Test

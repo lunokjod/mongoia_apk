@@ -46,6 +46,25 @@ public class SessionsTest {
         assertEquals("hola, que tal?", Sessions.norm("Hola, què tal?"));
     }
 
+    /* ------------------------------ chat log ------------------------------ */
+
+    @Test
+    public void logEntriesGoToTheActiveSessionAndResetClearsThem() throws Exception {
+        Sessions.reset();
+        Sessions.logAdd(new JSONObject().put("t", "q").put("s", "hola"));
+        Sessions.logAdd(new JSONObject().put("t", "file").put("n", "a.txt").put("u", "content://x"));
+        Sessions.logAdd(null);
+        assertEquals(2, Sessions.active().log.length());
+        assertEquals("hola", Sessions.active().log.getJSONObject(0).getString("s"));
+        assertEquals("file", Sessions.active().log.getJSONObject(1).getString("t"));
+
+        Sessions.reset();   /* a new session starts with an empty chat log */
+        assertEquals(0, Sessions.active().log.length());
+        Sessions.logAdd(new JSONObject().put("t", "q").put("s", "altra"));
+        assertEquals(1, Sessions.active().log.length());
+        Sessions.reset();
+    }
+
     /* ------------------------------ stripMeta ------------------------------ */
 
     @Test
@@ -53,6 +72,14 @@ public class SessionsTest {
         assertEquals("obre l'app",
                 Sessions.stripMeta("[time: 23:50 | origin: audio (transcribed voice)]\nobre l'app"));
         assertEquals("hola", Sessions.stripMeta("[time: 10:00 | origin: text typed in the box]\nhola"));
+    }
+
+    @Test
+    public void stripMetaHidesTheAttachedFilesTagFromTheChat() {
+        String meta = DeepSeekClient.userMeta("10:05", false, "", "",
+                "notes.txt (text/plain, path: /cache/shared/notes.txt)");
+        assertEquals("què diu el fitxer?", Sessions.stripMeta(meta + "\nquè diu el fitxer?"));
+        assertEquals("", Sessions.stripMeta(meta + "\n"));
     }
 
     @Test

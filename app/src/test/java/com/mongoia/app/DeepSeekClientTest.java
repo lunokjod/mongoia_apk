@@ -177,6 +177,18 @@ public class DeepSeekClientTest {
         assertTrue(meta, meta.indexOf("pending tasks") < meta.indexOf("screen context"));
     }
 
+    @Test
+    public void userMetaCarriesTheAttachedFilesTag() {
+        String meta = DeepSeekClient.userMeta("10:05", false, "", "",
+                "foto.jpg (image/jpeg, path: /cache/shared/foto.jpg)");
+        assertTrue(meta, meta.contains(
+                "[attached files: foto.jpg (image/jpeg, path: /cache/shared/foto.jpg)"));
+        assertTrue(meta, meta.contains("read_file"));
+        assertTrue(meta, meta.contains("analyze_image"));
+        assertFalse(DeepSeekClient.userMeta("10:05", false, "", "").contains("attached files"));
+        assertFalse(DeepSeekClient.userMeta("10:05", false, "", "", "").contains("attached files"));
+    }
+
     private static java.util.Calendar day(int year, int month, int dayOfMonth) {
         java.util.Calendar cal = new java.util.GregorianCalendar(
                 java.util.TimeZone.getTimeZone("UTC"));

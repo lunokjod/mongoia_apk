@@ -141,12 +141,22 @@ public final class DeepSeekClient {
             + "with search_tool and call it: it draws the formula in the chat on the phone (LaTeX subset: "
             + "\\frac, \\sqrt, ^ and _, Greek letters, \\sum, \\int, \\left ... \\right, matrices...). The "
             + "answer text is plain Markdown and cannot show formulas, so do not write raw LaTeX there; "
-            + "very simple expressions can be written inline with Unicode (x², √, ∫). You can write text "
-            + "files on the phone with write_file (a relative path goes to Download/MongoIA, visible in the "
-            + "Files app; absolute paths under Download/ or Documents/ work too) and offer any file in the "
+            + "very simple expressions can be written inline with Unicode (x², √, ∫). You can list folders and "
+            + "files on the phone with list_files (by default Download/MongoIA, where relative paths live) and "
+            + "read, write, "
+            + "append to, truncate and delete text files: read_file (return its content, with "
+            + "offset/max_chars for big files), write_file (a relative path goes to Download/MongoIA, visible "
+            + "in the Files app; absolute paths under Download/ or Documents/ work too), append_file (adds "
+            + "text at the end), trunc_file (empties it or keeps its first bytes) and remove_file (deletes "
+            + "it), and offer any file in the "
             + "chat with show_file (icon + name; tapping it opens the system app chooser). When the user "
             + "asks for a note, document, list, script or any file, create it with write_file and offer it "
-            + "with show_file. When the user "
+            + "with show_file; when the user asks what a file says, call read_file first (or list_files to "
+            + "find its name) and never guess "
+            + "its content. When the user attaches or shares a file, the user message has an "
+            + "[attached files: …] tag with its name, MIME and path (a card also shows it in the chat): "
+            + "use that path with read_file (text) or analyze_image (images). "
+            + "When the user "
             + "asks you to do something on the phone, call search_tool first with a short query; the tools "
             + "returned will be available and you can call them on the next step. Do not invent tools that were not "
             + "returned. If a tool call fails, do not repeat the same action over and over nor take "
@@ -242,6 +252,14 @@ public final class DeepSeekClient {
      * it forgot on the previous turn, the history was trimmed or the app restarted.
      */
     static String userMeta(String time, boolean fromVoice, String pendingTasks, String screen) {
+        return userMeta(time, fromVoice, pendingTasks, screen, "");
+    }
+
+    /* `attached`: "name (mime, path: ...); ..." for the files attached with the clip or shared
+       from another app; it travels in this first line of the user message so the chat (which
+       hides that line with Sessions.stripMeta) never shows paths */
+    static String userMeta(String time, boolean fromVoice, String pendingTasks, String screen,
+                           String attached) {
         String meta = "[time: " + time + " | origin: "
                 + (fromVoice ? "audio (transcribed voice)" : "text typed in the box") + "]";
         meta += fromVoice
@@ -253,6 +271,10 @@ public final class DeepSeekClient {
                     + "tasks, and clear the list when nothing is pending]";
         }
         if (screen != null && !screen.isEmpty()) meta += " [screen context: " + screen + "]";
+        if (attached != null && !attached.isEmpty()) {
+            meta += " [attached files: " + attached + " — attached by the user to this message: open "
+                    + "them with their path (read_file for text, analyze_image for images)]";
+        }
         return meta;
     }
 
@@ -323,6 +345,15 @@ public final class DeepSeekClient {
        when the reminder of the message is built, never on the UI thread. */
     public static void ask(final Context ctx, final String prompt, final boolean fromVoice,
                            final java.util.function.Supplier<String> location, final Callback cb) {
+        ask(ctx, prompt, fromVoice, location, "", cb);
+    }
+
+    /* `attached`: "name (mime, path: ...); ..." files attached to this question (clip or share);
+       they go in the hidden meta line of the user message, not in the visible question */
+    public static void ask(final Context ctx, final String prompt, final boolean fromVoice,
+                           final java.util.function.Supplier<String> location, final String attached,
+                           final Callback cb) {
+        final String files = attached == null ? "" : attached;
         final Context appCtx = ctx.getApplicationContext();
         CHAT_POOL.execute(() -> {
             Sessions.Session session = Sessions.active();
@@ -356,7 +387,7 @@ public final class DeepSeekClient {
                    the pending task list travels in the meta of the user message (the
                    latest_reminder content has a strict comma format the API validates) */
                 String meta = userMeta(now, fromVoice, PhoneTools.pendingTasksInline(appCtx),
-                        AssistContext.takeDescription());
+                        AssistContext.takeDescription(), files);
 
                 JSONObject reminder = new JSONObject();
                 reminder.put("role", "latest_reminder");

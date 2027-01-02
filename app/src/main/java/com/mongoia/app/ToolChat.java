@@ -103,6 +103,16 @@ public final class ToolChat {
                 return ctx.getString(R.string.tc_show_formula);
             case "write_file":
                 return ctx.getString(R.string.tc_write_file);
+            case "read_file":
+                return ctx.getString(R.string.tc_read_file);
+            case "append_file":
+                return ctx.getString(R.string.tc_append_file);
+            case "trunc_file":
+                return ctx.getString(R.string.tc_trunc_file);
+            case "remove_file":
+                return ctx.getString(R.string.tc_remove_file);
+            case "list_files":
+                return ctx.getString(R.string.tc_list_files);
             case "show_file":
                 return ctx.getString(R.string.tc_show_file);
             case "list_sessions":

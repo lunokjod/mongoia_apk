@@ -86,6 +86,26 @@ public class SessionsStoreTest {
     }
 
     @Test
+    public void commitWritesTheChatLogToDisk() throws Exception {
+        Sessions.Session s = Sessions.active();
+        Sessions.logAdd(new JSONObject().put("t", "q").put("s", "hola"));
+        Sessions.logAdd(new JSONObject().put("t", "file").put("n", "a.txt")
+                .put("m", "text/plain").put("u", "content://x"));
+        Sessions.logAdd(new JSONObject().put("t", "a").put("s", "**resposta**"));
+        commit(s, "hola", "");
+
+        Sessions.forgetActive();
+        Sessions.Session back = Sessions.find(ctx, s.id);
+        assertNotNull(back);
+        assertEquals(3, back.log.length());
+        assertEquals("q", back.log.getJSONObject(0).getString("t"));
+        assertEquals("hola", back.log.getJSONObject(0).getString("s"));
+        assertEquals("file", back.log.getJSONObject(1).getString("t"));
+        assertEquals("a.txt", back.log.getJSONObject(1).getString("n"));
+        assertEquals("**resposta**", back.log.getJSONObject(2).getString("s"));
+    }
+
+    @Test
     public void modelTitleIsUsedWhenItComes() throws Exception {
         Sessions.Session s = Sessions.active();
         commit(s, "una pregunta llarga", "Títol sintetitzat");

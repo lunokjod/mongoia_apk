@@ -16,6 +16,10 @@
     <string name="save">Salva</string>
     <string name="cancel">Annulla</string>
     <string name="error_prefix">Errore: </string>
+    <string name="attach">Allega</string>
+    <string name="attach_file">File</string>
+    <string name="attach_photo">Foto</string>
+    <string name="attached_file">File allegato</string>
     <string name="speech_not_available">Il riconoscimento vocale non è disponibile su questo dispositivo.</string>
     <string name="mic_permission_denied">Autorizzazione del microfono negata.</string>
     <string name="no_heard">Non ti ho sentito bene.</string>
@@ -65,6 +69,11 @@
     <string name="tc_show_image">Mostro un\'immagine</string>
     <string name="tc_show_formula">Disegnare una formula</string>
     <string name="tc_write_file">Scrivere un file</string>
+    <string name="tc_read_file">Leggere un file</string>
+    <string name="tc_append_file">Aggiungere a un file</string>
+    <string name="tc_trunc_file">Troncare un file</string>
+    <string name="tc_remove_file">Eliminare un file</string>
+    <string name="tc_list_files">Elencare i file</string>
     <string name="tc_show_file">Mostrare un file</string>
     <string name="tc_ask_user">Fare una domanda</string>
     <string name="tc_ask_user_q">Chiedere: %1$s</string>

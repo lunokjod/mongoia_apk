@@ -16,6 +16,10 @@
     <string name="save">Guardar</string>
     <string name="cancel">Cancel·lar</string>
     <string name="error_prefix">Error: </string>
+    <string name="attach">Adjuntar</string>
+    <string name="attach_file">Fitxer</string>
+    <string name="attach_photo">Foto</string>
+    <string name="attached_file">Fitxer adjuntat</string>
     <string name="speech_not_available">El reconeixement de veu no està disponible en aquest dispositiu.</string>
     <string name="mic_permission_denied">Permís de micròfon denegat.</string>
     <string name="no_heard">No t\'he sentit bé.</string>
@@ -65,6 +69,11 @@
     <string name="tc_show_image">Mostrar una imatge</string>
     <string name="tc_show_formula">Dibuixar una fórmula</string>
     <string name="tc_write_file">Escriure un fitxer</string>
+    <string name="tc_read_file">Llegir un fitxer</string>
+    <string name="tc_append_file">Afegir a un fitxer</string>
+    <string name="tc_trunc_file">Truncar un fitxer</string>
+    <string name="tc_remove_file">Esborrar un fitxer</string>
+    <string name="tc_list_files">Llistar fitxers</string>
     <string name="tc_show_file">Mostrar un fitxer</string>
     <string name="tc_ask_user">Fer una pregunta</string>
     <string name="tc_ask_user_q">Preguntar: %1$s</string>

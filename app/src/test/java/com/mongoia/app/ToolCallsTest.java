@@ -26,7 +26,8 @@ public class ToolCallsTest {
             "set_timer", "set_alarm", "set_brightness", "get_accessibility_status",
             "accessibility_action", "inspect_screen", "tap_text", "tap_xy", "type_text", "press_key",
             "read_notifications", "clear_notifications", "web_search", "web_fetch", "show_image",
-            "analyze_image", "write_file", "show_file", "show_formula", "search_sessions",
+            "analyze_image", "write_file", "read_file", "append_file", "trunc_file", "remove_file",
+            "list_files", "show_file", "show_formula", "search_sessions",
             "set_todo_list", "update_todo_list", "ask_user"));
 
     /* the tools tested in ToolCallsInstrumentedTest (they need the phone's Context) */
@@ -214,6 +215,59 @@ public class ToolCallsTest {
         assertEquals("Error: the path is required.", call("write_file", "{\"content\":\"a\"}"));
         assertEquals("Error: invalid path: ../x.txt",
                 call("write_file", "{\"path\":\"../x.txt\",\"content\":\"a\"}"));
+    }
+
+    @Test
+    public void readFileNeedsAPathAndRefusesInvalidOrMissingFiles() {
+        assertEquals("Error: the path is required.", call("read_file", "{}"));
+        assertEquals("Error: invalid path: ../x.txt", call("read_file", "{\"path\":\"../x.txt\"}"));
+        assertTrue(call("read_file", "{\"path\":\"no-existeix.txt\"}")
+                .contains("does not exist or cannot be read"));
+    }
+
+    @Test
+    public void appendFileNeedsAPathAndContent() throws Exception {
+        assertEquals("Error: the path is required.", call("append_file", "{\"content\":\"a\"}"));
+        assertEquals("Error: the content is required.", call("append_file", "{\"path\":\"a.txt\"}"));
+        assertEquals("Error: invalid path: ../x.txt",
+                call("append_file", "{\"path\":\"../x.txt\",\"content\":\"a\"}"));
+        String big = "x".repeat(200_001);
+        String args = new org.json.JSONObject().put("path", "a.txt").put("content", big).toString();
+        assertTrue(call("append_file", args).contains("too long"));
+    }
+
+    @Test
+    public void truncFileNeedsAPathAndAnExistingFile() {
+        assertEquals("Error: the path is required.", call("trunc_file", "{}"));
+        assertEquals("Error: invalid path: ../x.txt", call("trunc_file", "{\"path\":\"../x.txt\"}"));
+        assertTrue(call("trunc_file", "{\"path\":\"no-existeix.txt\"}")
+                .contains("does not exist or cannot be read"));
+    }
+
+    @Test
+    public void removeFileNeedsAPathAndReportsMissingFiles() {
+        assertEquals("Error: the path is required.", call("remove_file", "{}"));
+        assertEquals("Error: invalid path: ../x.txt", call("remove_file", "{\"path\":\"../x.txt\"}"));
+        assertTrue(call("remove_file", "{\"path\":\"no-existeix.txt\"}")
+                .contains("does not exist"));
+    }
+
+    @Test
+    public void listFilesNeedsAValidPathAndReportsMissingFolders() {
+        assertEquals("Error: invalid path: ../x.txt", call("list_files", "{\"path\":\"../x.txt\"}"));
+        assertTrue(call("list_files", "{}").contains("does not exist"));
+        assertTrue(call("list_files", "{\"path\":\"no-existeix\"}").contains("does not exist"));
+    }
+
+    @Test
+    public void textAndBinaryFilesAreToldApart() {
+        assertFalse(PhoneTools.looksBinary("hola món".getBytes()));
+        assertFalse(PhoneTools.looksBinary(new byte[0]));
+        assertTrue(PhoneTools.looksBinary(new byte[]{'P', 'K', 3, 4, 0, 0}));
+        /* a NUL after the first 4 KiB does not make it binary */
+        byte[] late = new byte[5000];
+        for (int i = 0; i < 4096; i++) late[i] = 'a';
+        assertFalse(PhoneTools.looksBinary(late));
     }
 
     @Test

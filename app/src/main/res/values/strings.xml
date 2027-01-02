@@ -16,6 +16,10 @@
     <string name="save">Save</string>
     <string name="cancel">Cancel</string>
     <string name="error_prefix">Error: </string>
+    <string name="attach">Attach</string>
+    <string name="attach_file">File</string>
+    <string name="attach_photo">Photo</string>
+    <string name="attached_file">Attached file</string>
     <string name="speech_not_available">Speech recognition is not available on this device.</string>
     <string name="mic_permission_denied">Microphone permission denied.</string>
     <string name="no_heard">I didn\'t hear you well.</string>
@@ -65,6 +69,11 @@
     <string name="tc_show_image">Showing an image</string>
     <string name="tc_show_formula">Draw a formula</string>
     <string name="tc_write_file">Write a file</string>
+    <string name="tc_read_file">Read a file</string>
+    <string name="tc_append_file">Append to a file</string>
+    <string name="tc_trunc_file">Truncate a file</string>
+    <string name="tc_remove_file">Delete a file</string>
+    <string name="tc_list_files">List files</string>
     <string name="tc_show_file">Show a file</string>
     <string name="tc_ask_user">Asking the user a question</string>
     <string name="tc_ask_user_q">Ask: %1$s</string>

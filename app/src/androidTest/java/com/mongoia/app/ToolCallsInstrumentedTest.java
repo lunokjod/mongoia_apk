@@ -1,6 +1,7 @@
 package com.mongoia.app;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
@@ -312,6 +313,231 @@ public class ToolCallsInstrumentedTest {
 
         String none = call("search_sessions", "{\"query\":\"zzqqxx_no_existeix\"}");
         assertTrue(none, none.startsWith("No session matches"));
+    }
+
+    /* ------------------------------ files ------------------------------ */
+
+    private File appFile(String name) {
+        File dir = new File(ctx.getFilesDir(), "tool_files");
+        dir.mkdirs();
+        return new File(dir, name);
+    }
+
+    private static String json(String path, Object... kv) throws Exception {
+        JSONObject o = new JSONObject().put("path", path);
+        for (int i = 0; i + 1 < kv.length; i += 2) o.put((String) kv[i], kv[i + 1]);
+        return o.toString();
+    }
+
+    @Test
+    public void readFileReadsTextAndSlicesBigFiles() throws Exception {
+        File f = appFile("read_test.txt");
+        String content = "hola món\nsegona línia";
+        String path = f.getAbsolutePath();
+        try {
+            call("write_file", json(path, "content", content));
+            assertEquals(content, call("read_file", json(path)));
+
+            int len = content.length();
+            String slice = call("read_file", new JSONObject().put("path", path)
+                    .put("offset", 5).put("max_chars", 3).toString());
+            assertEquals(content.substring(5, 8) + "\n… (characters 5–8 of " + len
+                    + "; call read_file again with offset=8 to continue)", slice);
+            assertEquals(content.substring(len - 4),
+                    call("read_file", new JSONObject().put("path", path)
+                            .put("offset", len - 4).toString()));
+            assertTrue(call("read_file", new JSONObject().put("path", path)
+                    .put("offset", len + 1).toString()).contains("past the end"));
+            assertTrue(call("read_file", json(path + ".nope"))
+                    .contains("does not exist or cannot be read"));
+
+            File bin = appFile("bin_test.dat");
+            try (FileOutputStream fos = new FileOutputStream(bin)) {
+                fos.write(new byte[]{1, 2, 0, 3, 4});
+            }
+            assertTrue(call("read_file", json(bin.getAbsolutePath()))
+                    .contains("looks like a binary file"));
+            bin.delete();
+        } finally {
+            f.delete();
+            f.getParentFile().delete();
+        }
+    }
+
+    @Test
+    public void appendFileCreatesAndTruncFileEmpties() throws Exception {
+        File f = appFile("append_test.txt");
+        String path = f.getAbsolutePath();
+        try {
+            String out = call("append_file", json(path, "content", "hola"));
+            assertTrue(out, out.startsWith("Created " + path));
+            assertEquals("hola", call("read_file", json(path)));
+
+            out = call("append_file", json(path, "content", " món"));
+            assertTrue(out, out.startsWith("Appended "));
+            assertEquals("hola món", call("read_file", json(path)));
+
+            String emptied = call("trunc_file", json(path));
+            assertTrue(emptied, emptied.startsWith("Truncated "));
+            assertTrue(emptied, emptied.contains("(the file is now empty)"));
+            assertEquals(0, f.length());
+            assertTrue(call("read_file", json(path)).contains("is empty (0 bytes)"));
+        } finally {
+            f.delete();
+            f.getParentFile().delete();
+        }
+    }
+
+    @Test
+    public void removeFileDeletesAFile() throws Exception {
+        File f = appFile("remove_test.txt");
+        String path = f.getAbsolutePath();
+        call("write_file", json(path, "content", "esborra'm"));
+        assertTrue(f.isFile());
+        assertEquals("Removed " + path, call("remove_file", json(path)));
+        assertFalse(f.exists());
+        assertTrue(call("remove_file", json(path)).contains("does not exist"));
+        assertTrue(call("remove_file", json(f.getParentFile().getAbsolutePath()))
+                .contains("is a directory"));
+        f.getParentFile().delete();
+    }
+
+    @Test
+    public void listFilesListsFoldersAndFiles() throws Exception {
+        File dir = new File(ctx.getFilesDir(), "tool_list");
+        File sub = new File(dir, "sub");
+        dir.mkdirs();
+        sub.mkdirs();
+        File a = new File(dir, "a.txt");
+        File b = new File(dir, "b.txt");
+        try (FileOutputStream fos = new FileOutputStream(a)) {
+            fos.write("hola!".getBytes("UTF-8"));
+        }
+        b.createNewFile();
+        try {
+            String out = call("list_files", json(dir.getAbsolutePath()));
+            assertTrue(out, out.startsWith("Files in " + dir.getAbsolutePath() + " (3 entries):"));
+            assertTrue(out, out.contains("- sub/ (folder)"));
+            assertTrue(out, out.contains("- a.txt (5 bytes)"));
+            assertTrue(out, out.contains("- b.txt (0 bytes)"));
+            assertTrue("folders come before files", out.indexOf("sub/") < out.indexOf("a.txt"));
+
+            String limited = call("list_files", new JSONObject().put("path", dir.getAbsolutePath())
+                    .put("limit", 1).toString());
+            assertTrue(limited, limited.contains("... and 2 more"));
+
+            assertTrue(call("list_files", json(sub.getAbsolutePath())).contains("is empty"));
+            assertTrue(call("list_files", json(new File(dir, "nope").getAbsolutePath()))
+                    .contains("does not exist"));
+            assertTrue(call("list_files", json(a.getAbsolutePath())).contains("not a folder"));
+        } finally {
+            a.delete();
+            b.delete();
+            sub.delete();
+            dir.delete();
+        }
+    }
+
+    @Test
+    public void sharedImageThatIsCutIsRefused() throws Exception {
+        File incoming = new File(ctx.getCacheDir(), "cut_src.jpg");
+        try (FileOutputStream fos = new FileOutputStream(incoming)) {
+            fos.write(new byte[]{(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0,
+                    0x00, 0x02, 0x00, 0x00, (byte) 0xFF, (byte) 0xDA, 0x00, 0x04, 0x00, 0x00,
+                    0x11, 0x22, 0x33, 0x44});
+        }
+        try {
+            PhoneTools.SharedReceipt r = PhoneTools.receiveShared(ctx,
+                    android.net.Uri.fromFile(incoming), "image/jpeg");
+            assertNull(r.uri);
+            assertTrue(String.valueOf(r.error), r.error != null && r.error.contains("arrived incomplete"));
+            assertFalse(new File(SharedFileProvider.dir(ctx), "cut_src.jpg").exists());
+        } finally {
+            incoming.delete();
+            new File(SharedFileProvider.dir(ctx), "cut_src.jpg").delete();
+        }
+    }
+
+    @Test
+    public void sharedImageThatIsCompleteIsAccepted() throws Exception {
+        File png = new File(ctx.getCacheDir(), "complete_src.png");
+        try (FileOutputStream fos = new FileOutputStream(png)) {
+            fos.write(Base64.decode(TINY_PNG_BASE64, Base64.DEFAULT));
+        }
+        new File(SharedFileProvider.dir(ctx), "complete_src.png").delete();
+        PhoneTools.SharedReceipt r = PhoneTools.receiveShared(ctx,
+                android.net.Uri.fromFile(png), "image/png");
+        try {
+            assertNull(String.valueOf(r.error), r.error);
+            assertEquals("complete_src.png", r.name);
+            assertEquals("image/png", r.mime);
+            assertTrue(new File(SharedFileProvider.dir(ctx), r.name).isFile());
+        } finally {
+            png.delete();
+            new File(SharedFileProvider.dir(ctx), r.name).delete();
+        }
+    }
+
+    @Test
+    public void sharedFileIsCopiedForTheChat() throws Exception {
+        File incoming = new File(ctx.getCacheDir(), "shared_src.txt");
+        try (FileOutputStream fos = new FileOutputStream(incoming)) {
+            fos.write("hola".getBytes("UTF-8"));
+        }
+        new File(SharedFileProvider.dir(ctx), "shared_src.txt").delete();
+        PhoneTools.SharedReceipt r = PhoneTools.receiveShared(ctx,
+                android.net.Uri.fromFile(incoming), "text/plain");
+        try {
+            assertNull(r.error);
+            assertEquals("shared_src.txt", r.name);
+            assertEquals("text/plain", r.mime);
+            assertEquals(SharedFileProvider.AUTHORITY, r.uri.getAuthority());
+            try (java.io.InputStream in = ctx.getContentResolver().openInputStream(r.uri)) {
+                assertNotNull(in);
+                byte[] buf = new byte[8];
+                assertEquals(4, in.read(buf));
+                assertEquals("hola", new String(buf, 0, 4, "UTF-8"));
+            }
+            /* the copy sits where the assistant will read it (cacheDir/shared) */
+            File copy = new File(SharedFileProvider.dir(ctx), r.name);
+            assertTrue(copy.isFile());
+            assertEquals("hola", call("read_file", json(copy.getAbsolutePath())));
+        } finally {
+            incoming.delete();
+            new File(SharedFileProvider.dir(ctx), r.name).delete();
+        }
+    }
+
+    @Test
+    public void fileToolsRoundTripOnSharedStorage() throws Exception {
+        String path = "test/tool_roundtrip.txt";
+        try {
+            String created = call("write_file", json(path, "content", "hola"));
+            assertTrue(created, created.startsWith("Created "));
+            assertTrue(created, created.contains("tool_roundtrip.txt"));
+            assertEquals("hola", call("read_file", json(path)));
+            String listing = call("list_files", json("test"));
+            assertTrue(listing, listing.contains("tool_roundtrip.txt"));
+
+            String appended = call("append_file", json(path, "content", " mon"));
+            assertTrue(appended, appended.startsWith("Appended "));
+            assertEquals("hola mon", call("read_file", json(path)));
+
+            String truncated = call("trunc_file", json(path, "bytes", 4));
+            assertTrue(truncated, truncated.startsWith("Truncated "));
+            assertTrue(truncated, truncated.contains("8 → 4 bytes"));
+            assertEquals("hola", call("read_file", json(path)));
+
+            assertTrue(call("trunc_file", json(path, "bytes", 4))
+                    .startsWith("Nothing to truncate"));
+
+            assertTrue(call("remove_file", json(path)).startsWith("Removed "));
+            assertTrue(call("read_file", json(path))
+                    .contains("does not exist or cannot be read"));
+            assertTrue(call("remove_file", json(path)).contains("does not exist"));
+        } finally {
+            PhoneTools.execute(ctx, "remove_file", json(path));
+        }
     }
 
     /* ------------------------------ images ------------------------------ */
