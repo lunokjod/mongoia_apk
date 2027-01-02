@@ -660,7 +660,9 @@ public class ToolCallsInstrumentedTest {
         String status = call("cast_status", "{}");
         assertNotNull(status);
         assertTrue(status, status.startsWith("No Chromecast is connected")
-                || status.startsWith("Connected to ") || status.startsWith("Error running cast_status"));
+                || status.startsWith("Connected to ") || status.startsWith("Error running cast_status")
+                /* no session of ours, but the Cast v2 probe read another device */
+                || status.contains("(not connected: read over the network"));
         String pause = call("cast_control", "{\"action\":\"pause\"}");
         assertTrue(pause, pause.startsWith("No Chromecast is connected")
                 || pause.startsWith("Paused the playback")

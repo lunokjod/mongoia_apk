@@ -57,6 +57,7 @@ final class CastController {
     private static final String PREFS = "cast";
     private static final String KEY_LAST = "last_cast";
     private static final String KEY_MODEL = "model_";
+    private static final String KEY_IP = "ip_";
     private static final String IDLE_RECEIVER = "Default Media Receiver";
 
     private static final String NOT_CONNECTED =
@@ -83,13 +84,26 @@ final class CastController {
     /** cast_list: the Chromecast devices found on the network. */
     static String list(Context ctx) throws Exception {
         List<Device> devices = discover(ctx, DISCOVERY_WAIT_MS);
-        if (devices.isEmpty()) return NO_DEVICES;
+        if (devices.isEmpty()) {
+            /* the mDNS discovery does not always deliver: the devices of earlier sessions are
+               still known by address, and the Cast v2 probe reads them without a session */
+            String known = knownDevices(ctx);
+            if (known != null) return known;
+            return NO_DEVICES;
+        }
         String connected = connectedDevice(ctx);
         StringBuilder sb = new StringBuilder("Chromecast devices found:");
         for (Device d : devices) {
             sb.append("\n- ").append(d.name);
             if (!d.description.isEmpty()) sb.append(" (").append(d.description).append(')');
-            if (d.name.equalsIgnoreCase(String.valueOf(connected))) sb.append(" [connected]");
+            if (d.name.equalsIgnoreCase(String.valueOf(connected))) {
+                sb.append(" [connected]");
+                continue;
+            }
+            CastProbe.Info info = probe(ctx, d.name);
+            if (info != null && !info.idle) {
+                sb.append(" · ").append(info.describe().substring(info.describe().indexOf(':') + 1).trim());
+            }
         }
         return sb.toString();
     }
@@ -98,13 +112,9 @@ final class CastController {
     static String connect(Context ctx, String wanted, boolean force) throws Exception {
         CastContext cc = castContext(ctx);
         MediaRouter router = router(ctx);
-        MediaRouter.Callback callback = watching();
-        onMain(() -> {
-            router.addCallback(selector(cc), callback, MediaRouter.CALLBACK_FLAG_REQUEST_DISCOVERY);
-            return null;
-        });
-        try {
-            List<Device> devices = awaitDevices(ctx, DISCOVERY_WAIT_MS);
+        keepDiscovering(ctx);
+        {
+            List<Device> devices = discover(ctx, DISCOVERY_WAIT_MS);
             if (devices.isEmpty()) return NO_DEVICES;
             int index = pick(devices, wanted);
             if (index < 0) {
@@ -126,7 +136,11 @@ final class CastController {
             if (busy != null && !ours(ctx, busy)) {
                 if (awaitSession(ctx, REJOIN_WAIT_MS)) return "Connected to " + name + ".";
                 if (!force) {
-                    return name + " is in use: " + busy + ". Connecting MongoIA replaces the app "
+                    CastProbe.Info info = probe(ctx, name);
+                    String detail = info != null && !info.idle
+                            ? " " + info.describe()
+                            : " It says: " + busy + ".";
+                    return name + " is in use." + detail + " Connecting MongoIA replaces the app "
                             + "that is running there and cuts what it is playing. Ask the user "
                             + "whether to take the device over; if so, call cast_connect again "
                             + "with force=true.";
@@ -161,11 +175,6 @@ final class CastController {
             }
             return "Could not connect to " + name + ". Check that it is on and on the same "
                     + "Wi-Fi network.";
-        } finally {
-            onMain(() -> {
-                router.removeCallback(callback);
-                return null;
-            });
         }
     }
 
@@ -291,6 +300,8 @@ final class CastController {
 
     /** cast_status: the connected device and what is playing. */
     static String status(Context ctx) throws Exception {
+        String foreign = statusOfOthers(ctx);
+        if (foreign != null) return foreign;
         return onMain(() -> {
             CastSession session = sessionOnMain(ctx);
             if (session == null) return NOT_CONNECTED;
@@ -328,6 +339,51 @@ final class CastController {
         });
     }
 
+    /* the devices of earlier sessions (their address is kept) with what they are playing */
+    private static String knownDevices(Context ctx) throws Exception {
+        try {
+            android.content.SharedPreferences prefs =
+                    ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            StringBuilder sb = null;
+            for (String key : prefs.getAll().keySet()) {
+                if (!key.startsWith(KEY_IP)) continue;
+                String device = key.substring(KEY_IP.length());
+                CastProbe.Info info = CastProbe.read(String.valueOf(prefs.getString(key, "")));
+                String line = info == null
+                        ? "- " + device + " (no answer)"
+                        : "- " + device + " · " + info.describe().substring(info.describe().indexOf(':') + 1).trim();
+                if (sb == null) sb = new StringBuilder("The discovery found nothing; devices known from earlier sessions:");
+                sb.append('\n').append(line);
+            }
+            return sb == null ? null : sb.toString();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /* with no session of ours: what the devices we know are playing, read without touching
+       them; null when none of them answers */
+    private static String statusOfOthers(Context ctx) throws Exception {
+        if (connectedDevice(ctx) != null) return null;
+        try {
+            android.content.SharedPreferences prefs =
+                    ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            StringBuilder sb = null;
+            for (String key : prefs.getAll().keySet()) {
+                if (!key.startsWith(KEY_IP)) continue;
+                CastProbe.Info info = CastProbe.read(String.valueOf(prefs.getString(key, "")));
+                if (info == null) continue;
+                info.device = key.substring(KEY_IP.length());
+                if (sb == null) sb = new StringBuilder(info.describe());
+                else sb.append('\n').append(info.describe());
+            }
+            return sb == null ? null : sb.append(" (not connected: read over the network, "
+                    + "nothing was interrupted)").toString();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     /* ---------------------------- main thread helpers ---------------------------- */
 
     private static final String NO_DEVICES = "No Chromecast devices found on this network. Check "
@@ -344,6 +400,27 @@ final class CastController {
     /* both must be called on the main thread */
     private static MediaRouteSelector selector(CastContext cc) {
         return cc.getMergedSelector();
+    }
+
+    /* the callback that asks the Cast provider for its mDNS discovery, kept registered: the
+       provider stops discovering as soon as it is removed, and one call is not enough time for
+       it to deliver a device (a torn down and restarted discovery often finds nothing at all),
+       so keeping it registered makes the calls after the first one instant */
+    private static MediaRouter.Callback discoveryCallback;
+    private static MediaRouteSelector discoverySelector;
+
+    private static void keepDiscovering(Context ctx) throws Exception {
+        CastContext cc = castContext(ctx);
+        MediaRouter router = router(ctx);
+        onMain(() -> {
+            MediaRouteSelector sel = selector(cc);
+            if (discoveryCallback != null && sel.equals(discoverySelector)) return null;
+            if (discoveryCallback != null) router.removeCallback(discoveryCallback);
+            discoveryCallback = watching();
+            discoverySelector = sel;
+            router.addCallback(sel, discoveryCallback, MediaRouter.CALLBACK_FLAG_REQUEST_DISCOVERY);
+            return null;
+        });
     }
 
     /* the Cast route at the given position of the selector, or null (call on the main thread) */
@@ -413,24 +490,13 @@ final class CastController {
         return found;
     }
 
-    /* adds the Cast callback (which starts the mDNS discovery), waits for a device and returns
-       them; the callback is removed afterwards so the radio is not left listening */
+    /* asks for the discovery (kept registered) and waits for a device; the first call of a
+       process can take the two rounds, the ones after it answer at once */
     private static List<Device> discover(Context ctx, long waitMs) throws Exception {
-        CastContext cc = castContext(ctx);
-        MediaRouter router = router(ctx);
-        MediaRouter.Callback callback = watching();
-        onMain(() -> {
-            router.addCallback(selector(cc), callback, MediaRouter.CALLBACK_FLAG_REQUEST_DISCOVERY);
-            return null;
-        });
-        try {
-            return awaitDevices(ctx, waitMs);
-        } finally {
-            onMain(() -> {
-                router.removeCallback(callback);
-                return null;
-            });
-        }
+        keepDiscovering(ctx);
+        List<Device> found = awaitDevices(ctx, waitMs);
+        if (found.isEmpty()) found = awaitDevices(ctx, waitMs);
+        return found;
     }
 
     /* true when a session is connected */
@@ -542,14 +608,37 @@ final class CastController {
     private static void rememberModel(Context ctx, String device) {
         try {
             if (!deviceModel(ctx, device).isEmpty()) return;
-            String model = onMain(() -> {
+            String[] seen = onMain(() -> {
                 CastSession session = sessionOnMain(ctx);
-                return session == null ? null : session.getCastDevice().getModelName();
+                if (session == null) return null;
+                return new String[]{session.getCastDevice().getModelName(),
+                        String.valueOf(session.getCastDevice().getIpAddress())};
             });
-            if (model == null || model.isEmpty()) return;
-            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                    .putString(KEY_MODEL + device, model).apply();
+            if (seen == null || seen[0] == null || seen[0].isEmpty()) return;
+            android.content.SharedPreferences.Editor e =
+                    ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit();
+            e.putString(KEY_MODEL + device, seen[0]);
+            /* the address is what the Cast v2 probe reads the device with when it is busy */
+            if (seen[1] != null && !seen[1].isEmpty()) e.putString(KEY_IP + device, seen[1]);
+            e.apply();
         } catch (Exception ignored) {}
+    }
+
+    /* the address of a device last seen in a session, or "" */
+    private static String deviceHost(Context ctx, String device) {
+        try {
+            String ip = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    .getString(KEY_IP + device, "");
+            return ip == null ? "" : ip;
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    /* what the device is playing, read without a session (the Cast SDK cannot: its only door
+       launches our own receiver and would stop the playback) */
+    private static CastProbe.Info probe(Context ctx, String device) {
+        return CastProbe.read(deviceHost(ctx, device));
     }
 
     /* the "Casting: <title>" part of a route description, or null */

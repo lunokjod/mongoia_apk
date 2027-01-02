@@ -319,6 +319,21 @@ A stack of **horizontal spectrum lines** with GL post-processing. Everything liv
   it sent (`last_cast`): when the device is busy with something that is not that title, `cast_connect`
   **refuses** and says what is using it, so the model asks the user first; only `force: true` takes the device
   over, which replaces the running app and cuts its playback.
+- **What is playing on a device that another app is using can be *read*, not just guessed.**
+  `CastProbe` opens the Cast v2 socket (TLS, port 8009) and sends `CONNECT` + `GET_STATUS` to
+  `urn:x-cast:com.google.cast.receiver`, then — when the running application exposes
+  `urn:x-cast:com.google.cast.media` — a `GET_STATUS` to its `transportId`: the answer carries the
+  application (`appId`, `displayName`, `statusText`), the player state, the title, the position and
+  the duration. It is **read only**: no session is started, so nothing that is playing is touched
+  (the SDK cannot do this — its only door is a `CastSession`, and starting one launches our
+  receiver). The device address comes from the last session (`ip_<device>` in `shared_prefs/cast.xml`,
+  next to the model name), so `cast_status` answers with what the television is playing even with no
+  session (`Den TV: 'Una peli' · playing (0:57 / 6:12) · Default Media Receiver (not connected: read
+  over the network, nothing was interrupted)`), `cast_list` adds it to each device and falls back to
+  the known devices when the mDNS discovery delivers nothing, and the `cast_connect` refusal shows it.
+  The protobuf framing of `CastMessage` is written by hand (`varint`/length-delimited fields; only the
+  namespace and the JSON payload are read), and the certificate of the device is not verified — the
+  probe only reads status, never sends a command.
 - **The Cast SDK only answers on the main thread**: `CastContext.getSharedInstance`, `getMergedSelector`,
   `MediaRouter.*`, `SessionManager.*`, `CastSession.isConnected()`, `CastSession.*` and `RemoteMediaClient.*`
   all throw `IllegalStateException: Must be called from the main thread` anywhere else, while the tools run
