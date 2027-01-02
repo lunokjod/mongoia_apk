@@ -348,7 +348,10 @@ A stack of **horizontal spectrum lines** with GL post-processing. Everything liv
   involved. `CastFileServer` binds a socket on the Wi-Fi address only, on a **port the system picks at random**,
   under an **unguessable one-shot path**, and serves the folder of the cast file: `GET /<token>/<file>` (any
   file of that folder), `GET /<token>/` (a plain HTML index, so the address is browsable on the network),
-  `Range` requests (`206`, what seek needs) and `HEAD`. Each request runs on its own thread (the Chromecast
+  `Range` requests (`206`, what seek needs) and `HEAD`. **A file is only cast when its folder has no
+  subfolders** (`CastFileServer.subfolders(dir)`; the whole folder is published, so a folder with `test/`,
+  `cast/`… is refused with an error that says so and tells the user to put the file alone in a folder of
+  its own — the model explains it with the line added to `main.md`). Each request runs on its own thread (the Chromecast
   keeps several connections open and a long transfer must not block the others). Only files under that folder
   are reachable: `..`, another token and anything outside it answer `404`. `.m4a/.aac/.m4b` are served as
   `audio/mp4` (Android's `MimeTypeMap` says `audio/mpeg`, which is wrong). The server starts in `cast_play`

@@ -214,6 +214,24 @@ final class CastController {
                 return "Error: no such file: " + clean + ". Give an https URL or a path of a file "
                         + "on the phone (e.g. Download/MongoIA/song.mp3).";
             }
+            /* the whole folder is published on the Wi-Fi, so the file has to be alone in a
+               folder of its own: a folder with subfolders would expose them too */
+            File dir = local.getParentFile();
+            java.util.List<String> subs = CastFileServer.subfolders(dir);
+            if (!subs.isEmpty()) {
+                String where = folderName(dir);
+                StringBuilder names = new StringBuilder();
+                for (int i = 0; i < subs.size() && i < 3; i++) {
+                    if (i > 0) names.append(", ");
+                    names.append(subs.get(i)).append('/');
+                }
+                if (subs.size() > 3) names.append(", ...");
+                return "Error: the folder '" + where + "' has subfolders (" + names + ") and the "
+                        + "whole folder would be served on the Wi-Fi. A cast file has to be alone "
+                        + "in a folder without subfolders: put it in its own folder (for example "
+                        + "Download/MongoIA/" + baseName(local.getName()) + "/" + local.getName()
+                        + ") and cast it again.";
+            }
             String served = CastFileServer.serve(ctx, local);
             if (served == null) {
                 return "Error: the file could not be published on the Wi-Fi network.";
@@ -693,6 +711,29 @@ final class CastController {
             }
         } catch (Exception ignored) {}
         return null;
+    }
+
+    /* the folder as the user knows it: relative to Download/MongoIA when it lives there */
+    private static String folderName(File dir) {
+        if (dir == null) return "";
+        try {
+            File base = new File(android.os.Environment.getExternalStorageDirectory(),
+                    "Download/MongoIA");
+            String path = dir.getCanonicalPath();
+            String basePath = base.getCanonicalPath();
+            if (path.equals(basePath)) return "Download/MongoIA";
+            if (path.startsWith(basePath + File.separator)) {
+                return "Download/MongoIA/" + path.substring(basePath.length() + 1);
+            }
+        } catch (Exception ignored) {}
+        return dir.getAbsolutePath();
+    }
+
+    /* a short folder name for the suggestion: "PreludeinZ.m4a" -> "PreludeinZ" */
+    private static String baseName(String fileName) {
+        int dot = fileName.lastIndexOf('.');
+        String base = dot > 0 ? fileName.substring(0, dot) : fileName;
+        return base.replaceAll("[^A-Za-z0-9 _-]", "_").trim();
     }
 
     /* the tools speak percentages (0-100) and the Cast SDK wants 0..1 */

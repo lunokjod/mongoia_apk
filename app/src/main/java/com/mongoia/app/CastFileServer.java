@@ -280,6 +280,19 @@ final class CastFileServer {
         }
     }
 
+    /** The subfolders inside the folder that would be published (empty when there are none). */
+    static java.util.List<String> subfolders(File dir) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        File[] files = dir == null ? null : dir.listFiles();
+        if (files != null) {
+            for (File f : files) {
+                if (f.isDirectory()) out.add(f.getName());
+            }
+        }
+        Collections.sort(out);
+        return out;
+    }
+
     /* a plain index of the folder, so the address is also browsable on the network */
     private static String listing(File dir, String urlPrefix) {
         StringBuilder sb = new StringBuilder("<!doctype html><meta charset=utf-8><title>")

@@ -4,6 +4,7 @@ import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
 
@@ -29,6 +30,24 @@ public class CastFileServerTest {
         assertEquals("audio/mp4", CastFileServer.typeOf("PreludeinZ.m4a"));
         assertEquals("audio/mp4", CastFileServer.typeOf("song.AAC"));
         assertEquals("video/mp4", CastFileServer.typeOf("clip.m4v"));
+    }
+
+    @Test
+    public void subfoldersAreReported() throws Exception {
+        File dir = new File(System.getProperty("java.io.tmpdir"), "cast-subs");
+        dir.mkdirs();
+        File song = new File(dir, "song.mp3");
+        song.createNewFile();
+        assertTrue(CastFileServer.subfolders(dir).isEmpty());
+        File sub = new File(dir, "test");
+        sub.mkdirs();
+        assertEquals(1, CastFileServer.subfolders(dir).size());
+        assertEquals("test", CastFileServer.subfolders(dir).get(0));
+        assertTrue(CastFileServer.subfolders(null).isEmpty());
+        new File(sub, "").delete();
+        sub.delete();
+        song.delete();
+        dir.delete();
     }
 
     @Test
