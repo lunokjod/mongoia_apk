@@ -274,11 +274,14 @@ public final class PhoneTools {
                 PhoneTools::castDisconnect));
 
         add(new Tool("cast_play",
-                "Play a media URL (video, audio or image, https only) on the connected Chromecast.",
+                "Play a media on the connected Chromecast: an https URL, or the path of a file of "
+                        + "the phone (Download/MongoIA/... or /sdcard/...), which is published on "
+                        + "the Wi-Fi for the Chromecast to fetch while it plays. The title is what "
+                        + "the television shows, as the user wants it.",
                 "cast chromecast reproduir play posar engegar video vídeo pelicula pel·lícula musica música "
                         + "youtube stream tv televisio televisió emetre",
                 """
-                {"type":"object","properties":{"url":{"type":"string","description":"https URL of the video, audio or image to cast."},"title":{"type":"string","description":"Optional title shown on the television."},"content_type":{"type":"string","description":"Optional MIME type (e.g. video/mp4, audio/mpeg); guessed from the URL when missing."}},"required":["url"]}
+                {"type":"object","properties":{"url":{"type":"string","description":"https URL of the media, or the path of a file of the phone (e.g. Download/MongoIA/song.mp3)."},"title":{"type":"string","description":"Optional title shown on the television, whatever the user wants."},"content_type":{"type":"string","description":"Optional MIME type (e.g. video/mp4, audio/mpeg); guessed from the URL or the extension when missing."}},"required":["url"]}
                 """,
                 PhoneTools::castPlay));
 
@@ -2805,6 +2808,15 @@ public final class PhoneTools {
             p = externalRoot + p.substring("/sdcard".length());
         }
         return p;
+    }
+
+    /* the same paths as the file tools, for cast_play */
+    static File castFile(Context ctx, String path) {
+        try {
+            return resolveFile(ctx, path);
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private static File resolveFile(Context ctx, String path) {

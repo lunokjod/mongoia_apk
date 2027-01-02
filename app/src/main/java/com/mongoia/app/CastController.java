@@ -19,6 +19,7 @@ import com.google.android.gms.cast.framework.CastSession;
 import com.google.android.gms.cast.framework.media.RemoteMediaClient;
 import com.google.android.gms.common.api.PendingResult;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -189,27 +190,47 @@ final class CastController {
             cc.getSessionManager().endCurrentSession(false);
             return null;
         });
+        CastFileServer.stop();
         return "Disconnected from " + name + "; what was playing carries on. Use cast_control "
                 + "stop to stop it.";
     }
 
-    /** cast_play: sends a media URL to the connected device. */
+    /** cast_play: sends a media URL (or a file of the phone, which is published on the Wi-Fi). */
     static String play(Context ctx, String url, String title, String contentType) throws Exception {
         if (url == null || url.trim().isEmpty()) return "Error: the media URL is required.";
         String clean = url.trim();
-        if (!clean.startsWith("https://")) {
-            return "Error: only https media URLs can be cast (the app refuses cleartext traffic).";
+        String target = clean;
+        String localName = null;
+        if (clean.startsWith("http://") || clean.startsWith("https://")) {
+            /* the Chromecast fetches the media: http is fine on the local network, anything
+               else has to be https */
+            if (clean.startsWith("http://") && !isLocalHost(clean)) {
+                return "Error: only https media URLs can be cast from outside the local network.";
+            }
+        } else {
+            /* a file of the phone: it is served on the Wi-Fi for the Chromecast to fetch */
+            File local = PhoneTools.castFile(ctx, clean);
+            if (local == null || !local.isFile()) {
+                return "Error: no such file: " + clean + ". Give an https URL or a path of a file "
+                        + "on the phone (e.g. Download/MongoIA/song.mp3).";
+            }
+            String served = CastFileServer.serve(ctx, local);
+            if (served == null) {
+                return "Error: the file could not be published on the Wi-Fi network.";
+            }
+            target = served;
+            localName = local.getName();
         }
         String device = connectedDevice(ctx);
         if (device == null) return NOT_CONNECTED;
         String type = contentType != null && !contentType.trim().isEmpty()
-                ? contentType.trim() : contentTypeOf(clean);
+                ? contentType.trim() : contentTypeOf(target);
         boolean audio = type.startsWith("audio/");
         MediaMetadata metadata = new MediaMetadata(audio
                 ? MediaMetadata.MEDIA_TYPE_MUSIC_TRACK : MediaMetadata.MEDIA_TYPE_MOVIE);
         String shown = title == null ? "" : title.trim();
         if (!shown.isEmpty()) metadata.putString(MediaMetadata.KEY_TITLE, shown);
-        MediaInfo info = new MediaInfo.Builder(clean)
+        MediaInfo info = new MediaInfo.Builder(target)
                 .setStreamType(MediaInfo.STREAM_TYPE_BUFFERED)
                 .setContentType(type)
                 .setMetadata(metadata)
@@ -225,8 +246,9 @@ final class CastController {
         if (pending == null) return NOT_CONNECTED;
         String failure = command(pending);
         if (failure != null) return failure;
-        remember(ctx, shown.isEmpty() ? clean : shown);
-        return "Playing " + (shown.isEmpty() ? clean : shown) + " on " + device + " (" + type + ").";
+        String label = shown.isEmpty() ? (localName != null ? localName : clean) : shown;
+        remember(ctx, label);
+        return "Playing " + label + " on " + device + " (" + type + ").";
     }
 
     /** cast_control: play, pause, stop, mute, unmute, seek (seconds) or volume (0-100). */
@@ -621,6 +643,24 @@ final class CastController {
             case MediaStatus.PLAYER_STATE_BUFFERING: return "buffering";
             case MediaStatus.PLAYER_STATE_LOADING: return "loading";
             default: return "idle";
+        }
+    }
+
+    /* true when the URL points at a private address (the Wi-Fi of the house) */
+    static boolean isLocalHost(String url) {
+        try {
+            String host = new java.net.URL(url).getHost();
+            if (host == null) return false;
+            if ("localhost".equalsIgnoreCase(host)) return true;
+            String own = CastFileServer.lanAddress();
+            if (own != null && own.equals(host)) return true;
+            String[] parts = host.split("\\.");
+            if (parts.length != 4) return false;
+            int a = Integer.parseInt(parts[0]);
+            int b = Integer.parseInt(parts[1]);
+            return a == 10 || (a == 192 && b == 168) || (a == 172 && b >= 16 && b <= 31);
+        } catch (Exception e) {
+            return false;
         }
     }
 

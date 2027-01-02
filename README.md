@@ -342,6 +342,15 @@ A stack of **horizontal spectrum lines** with GL post-processing. Everything liv
   device?)` works with **or without** a MongoIA session: with one it drives our playback, without one it sends
   the command to whatever is playing there, and `cast_connect` is only needed to send new media (`cast_play`).
   The refusal of `cast_connect` says so, so the model pauses/seeks instead of taking the device over.
+- **A file of the phone can be cast too.** The Cast protocol never carries the media (the Chromecast fetches
+  the URL itself) and the Default Media Receiver plays a plain `http://` address from the same Wi-Fi — no
+  certificate is involved, the app's cleartext rule is about its own traffic. So `cast_play` accepts a local
+  path (`Download/MongoIA/song.mp3`, `/sdcard/...`, the same paths as the file tools): `CastFileServer` binds a
+  socket on the Wi-Fi address, under an unguessable one-shot path, serves that one file (with `Range` support,
+  which is what seek needs) and stops when the cast ends; the URL is `http://<lan-ip>:<port>/<token>/<name>`.
+  `http://` is accepted for private addresses only (10/8, 172.16/12, 192.168/16, localhost), anything else
+  still has to be https. Verified on the Mi A3: a local MP3 played with an arbitrary title (accented, with
+  symbols) and `seek 200` worked (3:20 / 6:12).
 - **The Cast SDK only answers on the main thread**: `CastContext.getSharedInstance`, `getMergedSelector`,
   `MediaRouter.*`, `SessionManager.*`, `CastSession.isConnected()`, `CastSession.*` and `RemoteMediaClient.*`
   all throw `IllegalStateException: Must be called from the main thread` anywhere else, while the tools run
