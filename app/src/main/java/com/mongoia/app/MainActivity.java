@@ -131,8 +131,11 @@ public class MainActivity extends Activity {
     private long lastStreamRenderAt = 0;
     private String pendingStreamMd = null;
     private boolean streamRenderScheduled = false;
-    /* the restored conversation is scrolled to the newest line once the chat is shown */
+    /* the chat is scrolled to the newest line once the chat is shown */
     private boolean scrollToBottomOnShow = false;
+    /* true while the chat has new content that must be scrolled to the bottom as soon as the
+       TextView has laid it out */
+    private boolean scrollToBottomPending = false;
     /* true while restoreChatLog() is rebuilding the log from the session: the entries are not
        recorded again */
     private boolean restoringLog = false;
@@ -284,6 +287,10 @@ public class MainActivity extends Activity {
             updateScrollBar();
         };
         logScroll.addOnLayoutChangeListener(fadeOnLayout);
+        /* the new text is scrolled into view once it has been laid out */
+        logText.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            if (scrollToBottomPending) applyScrollToBottom();
+        });
         logScroll.setOnScrollChangeListener((v, sx, sy, osx, osy) -> {
             applyTextFade();
             updateScrollBar();
@@ -858,12 +865,30 @@ public class MainActivity extends Activity {
         }
     }
 
-    /* Content inserted by a tool (a file card, a formula, an image) always ends at the newest
-       line of the chat: the scroll goes to the bottom even when the log was not detected at
-       the bottom just before the insert (otherwise the card stays below the visible area). */
+    /* Every message added to the chat (the question, the streamed answer, a tool line, a file
+       card, a formula, an image) ends at the newest line: the scroll goes all the way down so
+       the new text is on screen, even when the user had scrolled up. The scroll is applied once
+       the TextView has laid the new text out: before that the view still has the old height and
+       fullScroll() stops short of the bottom. */
     private void scrollLogToBottom() {
         if (logScroll == null) return;
-        logScroll.post(() -> logScroll.fullScroll(View.FOCUS_DOWN));
+        scrollToBottomPending = true;
+        scrollToBottomOnShow = true;
+        logScroll.post(() -> {
+            if (logScroll == null) return;
+            /* not laid out yet: the layout listener of logText does the scroll */
+            if (logText.isLayoutRequested()) return;
+            applyScrollToBottom();
+        });
+    }
+
+    /* consumes the pending flag and scrolls (posted, so it never runs inside a layout pass) */
+    private void applyScrollToBottom() {
+        if (logScroll == null || !scrollToBottomPending) return;
+        scrollToBottomPending = false;
+        logScroll.post(() -> {
+            if (logScroll != null) logScroll.fullScroll(View.FOCUS_DOWN);
+        });
     }
 
     /* the chooser intent that shows the system dialog to pick an app for the file */
@@ -1758,8 +1783,6 @@ public class MainActivity extends Activity {
 
     private void refreshLog() {
         trimLog();
-        /* only auto-scroll down if the user was already at the bottom; if they scrolled up, don't force it */
-        boolean atBottom = !logScroll.canScrollVertically(1);
         fadeHash = -1;
         /* the spans live in whichever spannable was the TextView's text: remove them from there */
         if (fadeHost != null) {
@@ -1772,7 +1795,7 @@ public class MainActivity extends Activity {
             applyTextFade();
             updateScrollBar();
         });
-        if (atBottom) logScroll.post(() -> logScroll.fullScroll(View.FOCUS_DOWN));
+        scrollLogToBottom();
     }
 
     /*
