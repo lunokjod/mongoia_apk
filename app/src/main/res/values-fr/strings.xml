@@ -30,6 +30,8 @@
     <string name="settings_protected_apps_desc">MongoIA ne lira pas leurs notifications ni leur écran, n\'en fera pas de capture et n\'y touchera pas.</string>
     <string name="settings_protect_all">Tout protéger</string>
     <string name="settings_assistant_role">Définir comme assistant numérique</string>
+    <string name="settings_overlay_permission">Autorisation « Afficher par-dessus les autres applis »</string>
+    <string name="settings_foreground_test">Test : revenir au premier plan</string>
 
     <!-- chat lines describing the tool calls, in words a non-technical user understands -->
     <string name="tc_open_app">Ouvrir %1$s</string>
@@ -64,6 +66,11 @@
     <string name="tc_clear_notifications">Effacer les notifications</string>
     <string name="tc_app_background">Masquer l\'application</string>
     <string name="tc_app_close">Fermer l\'application</string>
+    <string name="prompt_log_line">Prompt : %1$s · %2$s · #%3$s</string>
+    <string name="prompt_layer_main">principal</string>
+    <string name="prompt_layer_chat_only">principal (chat seulement)</string>
+    <string name="prompt_layer_android">Android %1$s</string>
+    <string name="tc_app_foreground">Revenir au premier plan</string>
     <string name="tc_web_search">Rechercher sur Internet : %1$s</string>
     <string name="tc_web_fetch">Lire une page web</string>
     <string name="tc_show_image">Afficher une image</string>
@@ -83,6 +90,8 @@
     <string name="tc_read_session">Ouvrir une conversation précédente</string>
     <string name="tc_search_sessions">Rechercher dans les conversations précédentes : %1$s</string>
     <string name="tc_delete_session">Supprimer une conversation précédente</string>
+    <string name="tc_list_skills">Regarde ce qu\'il sait faire</string>
+    <string name="tc_load_skill">Charge ce qu\'il sait sur %1$s</string>
     <string name="tc_other">Faire une action sur le téléphone</string>
     <string name="tc_a11y_back">Revenir en arrière</string>
     <string name="tc_a11y_home">Aller à l\'accueil</string>
@@ -98,10 +107,13 @@
     <string name="tc_key_delete">Supprimer</string>
 
     <!-- digital assistant role -->
-    <string name="role_needs_android10">Android 10 ou plus récent est nécessaire pour être l\'assistant numérique.</string>
     <string name="role_unavailable">Le rôle d\'assistant numérique n\'est pas disponible sur cet appareil.</string>
+    <string name="role_open_settings">Ouverture du réglage d\'assistant numérique du système : choisis MongoIA dans « Application d\'assistant numérique ».</string>
     <string name="role_already">MongoIA est déjà l\'assistant numérique.</string>
-    <string name="role_request_failed">Impossible de demander le rôle d\'assistant : %1$s</string>
+    <string name="overlay_already">MongoIA peut déjà s\'afficher par-dessus les autres applis.</string>
+    <string name="overlay_open_failed">Impossible d\'ouvrir l\'écran des autorisations.</string>
+    <string name="foreground_needs_permission">Pour revenir au premier plan, MongoIA doit être l\'assistant numérique ou disposer de l\'autorisation « Afficher par-dessus les autres applis ».</string>
+    <string name="foreground_failed">Impossible de revenir au premier plan.</string>
 
     <!-- ask_user dialog -->
     <string name="ask_title">Question</string>
@@ -118,4 +130,6 @@
     <string name="settings_assistant_desc">Autorise les outils qui nécessitent des permissions d\'assistant : accessibilité, notifications et luminosité. Nécessite Agent activé.</string>
     <string name="settings_protected_filter">Filtrer les applications…</string>
     <string name="settings_protected_filter_clear">Effacer le filtre</string>
+    <string name="tool_limit_reached">J\'ai atteint la limite de %1$d appels consécutifs à tools et j\'ai dû arrêter la tâche. Si tu veux que je continue, augmente cette limite dans Paramètres → Nombre maximal d\'appels à tools et redemande-moi.</string>
+    <string name="tool_limit_reached_max">J\'ai atteint la limite de %1$d appels consécutifs à tools, qui est déjà le maximum permis par l\'application, et j\'ai dû arrêter la tâche. Découpe-la en étapes plus petites et redemande-moi.</string>
 </resources>

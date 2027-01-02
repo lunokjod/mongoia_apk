@@ -38,7 +38,6 @@ public class MainActivity extends Activity {
     private static final int REQ_LOC = 1002;
     private static final int REQ_IMAGES = 1003;
     private static final int REQ_SPEECH = 1004;
-    private static final int REQ_ROLE = 1005;
     private static final int REQ_PICK_FILE = 1006;
     private static final int REQ_PICK_PHOTO = 1007;
 
@@ -131,10 +130,8 @@ public class MainActivity extends Activity {
     private long lastStreamRenderAt = 0;
     private String pendingStreamMd = null;
     private boolean streamRenderScheduled = false;
-    /* the chat is scrolled to the newest line once the chat is shown */
-    private boolean scrollToBottomOnShow = false;
     /* true while the chat has new content that must be scrolled to the bottom as soon as the
-       TextView has laid it out */
+       TextView has laid it out (or the chat is shown again) */
     private boolean scrollToBottomPending = false;
     /* true while restoreChatLog() is rebuilding the log from the session: the entries are not
        recorded again */
@@ -176,23 +173,9 @@ public class MainActivity extends Activity {
 
     /* The language chosen in Settings drives both voice recognition and the UI locale
        (ca / es / fr / it / pt / de; English otherwise) */
-    private static final String[] UI_LANGS = {"ca", "es", "fr", "it", "pt", "de"};
-
     private static Context withUiLocale(Context base) {
         try {
-            String lang = base.getSharedPreferences("mongoia", Context.MODE_PRIVATE)
-                    .getString("lang", "ca-ES");
-            String ui = "en";
-            if (lang != null) {
-                String lc = lang.toLowerCase(Locale.ROOT);
-                for (String code : UI_LANGS) {
-                    if (lc.startsWith(code)) {
-                        ui = code;
-                        break;
-                    }
-                }
-            }
-            Locale locale = new Locale(ui);
+            Locale locale = UiLocale.of(base);
             Locale.setDefault(locale);
             Configuration config = new Configuration(base.getResources().getConfiguration());
             config.setLocale(locale);
@@ -285,9 +268,10 @@ public class MainActivity extends Activity {
         View.OnLayoutChangeListener fadeOnLayout = (v, l, t, r, b, ol, ot, or, ob) -> {
             applyTextFade();
             updateScrollBar();
+            /* the chat has just been laid out (starts, text grown, shown again): scroll */
+            if (scrollToBottomPending) applyScrollToBottom();
         };
         logScroll.addOnLayoutChangeListener(fadeOnLayout);
-        /* the new text is scrolled into view once it has been laid out */
         logText.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
             if (scrollToBottomPending) applyScrollToBottom();
         });
@@ -866,18 +850,19 @@ public class MainActivity extends Activity {
     }
 
     /* Every message added to the chat (the question, the streamed answer, a tool line, a file
-       card, a formula, an image) ends at the newest line: the scroll goes all the way down so
-       the new text is on screen, even when the user had scrolled up. The scroll is applied once
-       the TextView has laid the new text out: before that the view still has the old height and
-       fullScroll() stops short of the bottom. */
+       card, a formula, an image), and the chat being shown again, ends at the newest line: the
+       scroll goes all the way down so the new text is on screen, even when the user had scrolled
+       up. The scroll is applied once the TextView has laid the new text out: before that the
+       view still has the old height and fullScroll() stops short of the bottom. */
     private void scrollLogToBottom() {
         if (logScroll == null) return;
         scrollToBottomPending = true;
-        scrollToBottomOnShow = true;
         logScroll.post(() -> {
             if (logScroll == null) return;
-            /* not laid out yet: the layout listener of logText does the scroll */
-            if (logText.isLayoutRequested()) return;
+            /* layout pending (the chat is hidden or not laid out yet): the layout listener of
+               logText does the scroll once the text has its size */
+            if (logText.isLayoutRequested() || logScroll.isLayoutRequested()
+                    || logScroll.getHeight() == 0) return;
             applyScrollToBottom();
         });
     }
@@ -904,6 +889,14 @@ public class MainActivity extends Activity {
 
     /* the system dialog to choose an app for the file */
     private void openFileWithChooser(android.net.Uri uri, String mime, String name) {
+        /* a card of a restored session points at a copy in cacheDir/shared that may have been
+           pruned meanwhile: opening it could only fail inside the other app */
+        String path = uri == null ? null : uri.getLastPathSegment();
+        if (uri != null && SharedFileProvider.AUTHORITY.equals(uri.getAuthority())
+                && (path == null || !new java.io.File(SharedFileProvider.dir(this), path).isFile())) {
+            appendLog(getString(R.string.file_open_failed));
+            return;
+        }
         try {
             startActivity(fileChooserIntent(uri, mime, name));
         } catch (Exception e) {
@@ -1227,6 +1220,26 @@ public class MainActivity extends Activity {
         assistantBtn.setOnClickListener(v -> requestAssistantRole());
         box.addView(assistantBtn, abp);
 
+        /* SYSTEM_ALERT_WINDOW: lets MongoIA come back to the foreground even when it is not the
+           digital assistant (Settings > Special app access > Display over other apps) */
+        Button overlayBtn = new Button(this);
+        overlayBtn.setText(getString(R.string.settings_overlay_permission));
+        styleDialogButton(overlayBtn, "#7FB3FF", "#2A2A2A");
+        LinearLayout.LayoutParams obp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        obp.setMargins(0, dp(12), 0, 0);
+        overlayBtn.setOnClickListener(v -> requestOverlayPermission());
+        box.addView(overlayBtn, obp);
+
+        Button foregroundBtn = new Button(this);
+        foregroundBtn.setText(getString(R.string.settings_foreground_test));
+        styleDialogButton(foregroundBtn, "#7FB3FF", "#2A2A2A");
+        LinearLayout.LayoutParams fbp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        fbp.setMargins(0, dp(12), 0, 0);
+        foregroundBtn.setOnClickListener(v -> foregroundSelfTest());
+        box.addView(foregroundBtn, fbp);
+
         LinearLayout buttons = new LinearLayout(this);
         buttons.setOrientation(LinearLayout.HORIZONTAL);
         buttons.setPadding(0, dp(16), 0, 0);
@@ -1307,32 +1320,96 @@ public class MainActivity extends Activity {
         return row;
     }
 
-    /* Ask the system to make MongoIA the digital assistant (ROLE_ASSISTANT, Android 10+) */
+    /*
+     * Make MongoIA the digital assistant (ROLE_ASSISTANT).
+     *
+     * The role cannot be requested with RoleManager.createRequestRoleIntent(): Android's
+     * PermissionController defines it with requestable="false" (roles.xml), so its dialog says
+     * "Role is not requestable" and closes at once without granting anything — the button used to
+     * blink and do nothing. The only way in is the system screen where the assistant is chosen,
+     * so this opens it (Assist & voice input / Digital assistant app) and says what to pick.
+     */
     private void requestAssistantRole() {
-        if (android.os.Build.VERSION.SDK_INT < 29) {
-            appendLog(getString(R.string.role_needs_android10));
+        /* RoleManager is API 29: on older Android only the system screen exists */
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            try {
+                android.app.role.RoleManager rm = getSystemService(android.app.role.RoleManager.class);
+                if (rm != null && rm.isRoleHeld(android.app.role.RoleManager.ROLE_ASSISTANT)) {
+                    notifyUser(getString(R.string.role_already));
+                    closeOverlay();
+                    return;
+                }
+            } catch (Exception ignored) {}
+        }
+        if (openAssistantSettings()) {
+            notifyUser(getString(R.string.role_open_settings));
+        } else {
+            notifyUser(getString(R.string.role_unavailable));
+        }
+        closeOverlay();
+    }
+
+    /* The system screen where the digital assistant is chosen; false when none can be opened */
+    private boolean openAssistantSettings() {
+        android.content.Intent[] tries = {
+                new android.content.Intent(android.provider.Settings.ACTION_VOICE_INPUT_SETTINGS),
+                new android.content.Intent(android.provider.Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS),
+                new android.content.Intent(android.provider.Settings.ACTION_SETTINGS)
+        };
+        for (android.content.Intent i : tries) {
+            try {
+                if (i.resolveActivity(getPackageManager()) == null) continue;
+                i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+                android.util.Log.i("MongoIA", "assistant settings opened: " + i.getAction());
+                return true;
+            } catch (Exception e) {
+                android.util.Log.i("MongoIA", "assistant settings " + i.getAction() + " failed: " + e);
+            }
+        }
+        return false;
+    }
+
+    /*
+     * Feedback for the actions of the Settings panel that leave the app (system permissions, the
+     * assistant role): the chat log is hidden behind the panel and behind the system screen, so
+     * the message is also shown as a toast.
+     */
+    private void notifyUser(String text) {
+        appendLog(text);
+        try {
+            android.widget.Toast.makeText(getApplicationContext(), text, android.widget.Toast.LENGTH_LONG).show();
+        } catch (Exception ignored) {}
+    }
+
+    /* SYSTEM_ALERT_WINDOW ("Display over other apps"): the other way MongoIA has to come back to
+       the foreground from the background, without being the digital assistant */
+    private void requestOverlayPermission() {
+        if (Foreground.overlayGranted(this)) {
+            notifyUser(getString(R.string.overlay_already));
             closeOverlay();
             return;
         }
-        try {
-            android.app.role.RoleManager rm = getSystemService(android.app.role.RoleManager.class);
-            if (rm == null || !rm.isRoleAvailable(android.app.role.RoleManager.ROLE_ASSISTANT)) {
-                appendLog(getString(R.string.role_unavailable));
-                closeOverlay();
-                return;
-            }
-            if (rm.isRoleHeld(android.app.role.RoleManager.ROLE_ASSISTANT)) {
-                appendLog(getString(R.string.role_already));
-                closeOverlay();
-                return;
-            }
-            startActivityForResult(
-                    rm.createRequestRoleIntent(android.app.role.RoleManager.ROLE_ASSISTANT), REQ_ROLE);
-        } catch (Exception e) {
-            android.util.Log.i("MongoIA", "assistant role request failed: " + e);
-            appendLog(getString(R.string.role_request_failed, e.getClass().getSimpleName()));
-            closeOverlay();
+        if (!Foreground.openOverlaySettings(this)) {
+            appendLog(getString(R.string.overlay_open_failed));
         }
+    }
+
+    /* Settings self-test: hides the app and brings it back a moment later, so the exemption
+       (assistant role or overlay permission) can be checked on the phone */
+    private void foregroundSelfTest() {
+        android.util.Log.i("MongoIA", "foreground self-test: canComeToFront="
+                + Foreground.canComeToFront(this));
+        if (!Foreground.canComeToFront(this)) {
+            notifyUser(getString(R.string.foreground_needs_permission));
+            closeOverlay();
+            return;
+        }
+        closeOverlay();
+        moveTaskToBack(true);
+        uiHandler.postDelayed(() -> {
+            if (!Foreground.bringToFront(this)) notifyUser(getString(R.string.foreground_failed));
+        }, 1500);
     }
 
     /* ------------------------- full screen overlays ------------------------- */
@@ -1802,7 +1879,16 @@ public class MainActivity extends Activity {
      * The text fades out while it crosses the waveform band in the middle of the view and
      * gets its colour back when it moves away (scrolling or resizing the view).
      */
-    /* scroll position and thumb size for the indicator drawn under the waveform lines */
+    /*
+     * Scroll position and thumb size for the indicator drawn (by the renderer, under the
+     * waveform lines) at the right edge of the chat log.
+     *
+     * The renderer covers the whole window, so the thumb has to be placed in the band the
+     * ScrollView of the log occupies on screen: with the raw fractions it started at the very
+     * top of the window when the log was at the top (it "hit the ceiling") and sank under the
+     * input bar at the bottom. Now top/bottom of the log are translated to the renderer's
+     * 0..1 height and the thumb only moves inside that band.
+     */
     private void updateScrollBar() {
         if (logScroll == null || surface == null) return;
         /* nothing to show while the chat (and its log) is hidden */
@@ -1813,14 +1899,31 @@ public class MainActivity extends Activity {
         View content = logScroll.getChildAt(0);
         int contentH = content != null ? content.getHeight() : 0;
         int viewH = logScroll.getHeight();
-        float pos = 0f, span = 1f;
-        if (viewH > 0 && contentH > viewH) {
-            span = (float) viewH / (float) contentH;
+        int surfH = surface.getHeight();
+        /* span 1 = the shader draws no indicator */
+        float p = 0f, sp = 1f;
+        if (viewH > 0 && contentH > viewH && surfH > 0) {
+            float span = (float) viewH / (float) contentH;      /* visible part of the log */
             int range = contentH - viewH;
-            pos = range > 0 ? (float) logScroll.getScrollY() / range : 0f;
+            float pos = range > 0 ? (float) logScroll.getScrollY() / (float) range : 0f;
+            int[] s = new int[2];
+            int[] l = new int[2];
+            surface.getLocationOnScreen(s);
+            logScroll.getLocationOnScreen(l);
+            /* renderer height 1 = top of the surface, 0 = its bottom */
+            float band = (float) viewH / (float) surfH;
+            float top = 1f - (l[1] - s[1]) / (float) surfH;
+            float thumbH = span * band;
+            if (band > 0f && thumbH > 0f) {
+                float thumbTop = top - pos * (band - thumbH);
+                p = 1f - thumbTop;
+                sp = thumbH;
+                /* a thumb as tall as the whole band means nothing to scroll: hide it */
+                if (sp >= 0.999f) { p = 0f; sp = 1f; }
+            }
         }
-        final float p = pos, sp = span;
-        surface.queueEvent(() -> GLRenderer.setScroll(p, sp));
+        final float fp = p, fsp = sp;
+        surface.queueEvent(() -> GLRenderer.setScroll(fp, fsp));
     }
 
     private void applyTextFade() {
@@ -1962,6 +2065,43 @@ public class MainActivity extends Activity {
         refreshLogIfLive();
     }
 
+    /*
+     * One very small blue-grey line every time the system prompt changes: the layers it is made
+     * of, its size and a short fingerprint, so the chat tells which prompt the model is running.
+     * It is saved with the session like the tool lines.
+     */
+    private String promptLine(DeepSeekClient.PromptInfo info) {
+        StringBuilder layers = new StringBuilder(getString(info.agentEnabled
+                ? R.string.prompt_layer_main : R.string.prompt_layer_chat_only));
+        layers.append(" + ").append(getString(R.string.prompt_layer_android, info.androidVersion));
+        if (info.appPackage != null && !info.appPackage.isEmpty()) {
+            layers.append(" + ").append(info.appLabel != null ? info.appLabel : info.appPackage)
+                    .append(" (").append(info.appPackage).append(')');
+        }
+        if (!info.language.isEmpty()) layers.append(" + ").append(info.language);
+        String size = String.format(java.util.Locale.US, "%.1f kB", info.chars / 1024f);
+        return getString(R.string.prompt_log_line, layers.toString(), size, info.fingerprint);
+    }
+
+    private void appendPromptLine(String line, String fingerprint, boolean record) {
+        if (line == null || line.isEmpty()) return;
+        if (record) {
+            try {
+                logRecord(new org.json.JSONObject().put("t", "prompt").put("s", line)
+                        .put("h", fingerprint == null ? "" : fingerprint));
+            } catch (Exception ignored) {}
+        }
+        int start = logContent.length();
+        logContent.append(line);
+        logContent.setSpan(new android.text.style.RelativeSizeSpan(0.55f),
+                start, logContent.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        logContent.setSpan(new android.text.style.ForegroundColorSpan(
+                        Color.parseColor("#8FA9C4")),
+                start, logContent.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        logContent.append('\n');
+        refreshLogIfLive();
+    }
+
     /* question in grey, answer in white with rendered Markdown */
     private void appendQuestion(String q) {
         logRecord(logEntry("q", "s", q));
@@ -2010,6 +2150,9 @@ public class MainActivity extends Activity {
                         case "tool":
                             appendToolCall(e.optString("n", ""), e.optString("a", ""));
                             break;
+                        case "prompt":
+                            appendPromptLine(e.optString("s", ""), e.optString("h", ""), false);
+                            break;
                         case "file":
                             appendFileCard(e.optString("n", ""), e.optString("m", ""),
                                     e.optString("u", ""));
@@ -2032,7 +2175,6 @@ public class MainActivity extends Activity {
         }
         if (logContent.length() == 0) return;
         refreshLog();
-        scrollToBottomOnShow = true;
     }
 
     /* a thumbnail of the saved log: its file is in cacheDir/shown (pruned old ones may be gone;
@@ -2229,6 +2371,14 @@ public class MainActivity extends Activity {
                     endStreamAnswer(text);
                     feedSpeech(text);
                     drainSpeech(true);
+                });
+            }
+
+            @Override
+            public void onPrompt(DeepSeekClient.PromptInfo info) {
+                runOnUiThread(() -> {
+                    if (gen != requestGen) return;
+                    appendPromptLine(promptLine(info), info.fingerprint, true);
                 });
             }
 
@@ -2579,17 +2729,23 @@ public class MainActivity extends Activity {
 
     /*
      * The log fills the whole screen, so the hold-to-record gesture is done on the log
-     * (and also on the 3D drawing): holding for 350 ms starts recording; moving the finger
-     * cancels recording (and lets the log scroll).
+     * (and also on the 3D drawing): holding for 350 ms starts recording; a real drag of the
+     * finger cancels recording (and lets the log scroll).
      * With consume=false the events keep flowing to the ScrollView so it can scroll.
+     *
+     * The ScrollView of the log must not steal the gesture while the finger is held: its own
+     * touch slop (~1 mm) intercepted the touch and sent the child an ACTION_CANCEL, so a finger
+     * resting on the glass for a second cancelled the recording for drifting a couple of
+     * millimetres. The parent intercept is disallowed from the touch down and given back as
+     * soon as the finger moves past its threshold: from there the drag is a scroll again.
      */
     private View.OnTouchListener holdToRecordListener(final boolean consume) {
         /* a generous slop: a finger resting on the glass jitters, and we must not cancel
            the recording (or the long press) for that */
         final int slop = android.view.ViewConfiguration.get(this).getScaledTouchSlop() * 3;
         /* once recording, an even wider margin: a finger held on the screen drifts, and the
-           recording must not die half way for a few pixels */
-        final int recordSlop = dp(48);
+           recording must not die half way for a few pixels (64 dp ~ 1 cm) */
+        final int recordSlop = dp(64);
         final boolean[] scrolling = {false};
         final boolean[] recording = {false};
         final float[] down = new float[2];
@@ -2601,6 +2757,7 @@ public class MainActivity extends Activity {
                     scrolling[0] = false;
                     recording[0] = false;
                     cancelPendingRecord();
+                    lockParentIntercept(v, true);
                     pendingRecord = () -> {
                         recording[0] = true;
                         startRecording();
@@ -2614,6 +2771,8 @@ public class MainActivity extends Activity {
                                 || Math.abs(ev.getY() - down[1]) > limit) {
                             scrolling[0] = true;
                             cancelPendingRecord();
+                            /* a real drag: the ScrollView of the log takes the gesture back */
+                            lockParentIntercept(v, false);
                             if (recording[0]) {
                                 recording[0] = false;
                                 cancelRecording();
@@ -2623,6 +2782,7 @@ public class MainActivity extends Activity {
                     break;
                 case MotionEvent.ACTION_UP:
                     cancelPendingRecord();
+                    lockParentIntercept(v, false);
                     if (!scrolling[0] && recording[0]) {
                         recording[0] = false;
                         stopRecording();
@@ -2632,6 +2792,7 @@ public class MainActivity extends Activity {
                     break;
                 case MotionEvent.ACTION_CANCEL:
                     cancelPendingRecord();
+                    lockParentIntercept(v, false);
                     if (recording[0]) {
                         recording[0] = false;
                         cancelRecording();
@@ -2640,6 +2801,16 @@ public class MainActivity extends Activity {
             }
             return consume;
         };
+    }
+
+    /* Keeps the parents (the log's ScrollView) from intercepting the gesture: while locked
+       they do not steal the touch and do not send ACTION_CANCEL to the view we listen on */
+    private void lockParentIntercept(View v, boolean locked) {
+        if (v == null) return;
+        try {
+            android.view.ViewParent p = v.getParent();
+            if (p != null) p.requestDisallowInterceptTouchEvent(locked);
+        } catch (Exception ignored) {}
     }
 
     private void cancelPendingRecord() {
@@ -2736,6 +2907,17 @@ public class MainActivity extends Activity {
             a.lastStreamMd = null;
             a.refreshLog();
         });
+    }
+
+    /**
+     * Called from the tools (app_foreground): opens the chat panel (log + input row) when the
+     * assistant comes back to its own screen to explain a task done in another app.
+     */
+    public static void selfShowChat() {
+        java.lang.ref.WeakReference<MainActivity> ref = current;
+        final MainActivity a = ref != null ? ref.get() : null;
+        if (a == null) return;
+        a.runOnUiThread(() -> a.setChatVisible(true));
     }
 
     @Override
@@ -2865,10 +3047,7 @@ public class MainActivity extends Activity {
         if (visible) {
             applyTextFade();
             updateScrollBar();
-            if (scrollToBottomOnShow) {
-                scrollToBottomOnShow = false;
-                logScroll.post(() -> logScroll.fullScroll(View.FOCUS_DOWN));
-            }
+            scrollLogToBottom();
         } else if (surface != null) {
             /* no scroll indicator while the chat is hidden */
             surface.queueEvent(() -> GLRenderer.setScroll(0f, 1f));

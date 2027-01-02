@@ -30,6 +30,8 @@
     <string name="settings_protected_apps_desc">MongoIA liest weder ihre Benachrichtigungen noch ihren Bildschirm, macht keine Screenshots und berührt sie nicht.</string>
     <string name="settings_protect_all">Alle schützen</string>
     <string name="settings_assistant_role">Als digitalen Assistenten festlegen</string>
+    <string name="settings_overlay_permission">Berechtigung «Über anderen Apps anzeigen»</string>
+    <string name="settings_foreground_test">Test: wieder in den Vordergrund</string>
 
     <!-- chat lines describing the tool calls, in words a non-technical user understands -->
     <string name="tc_open_app">%1$s öffnen</string>
@@ -64,6 +66,11 @@
     <string name="tc_clear_notifications">Benachrichtigungen löschen</string>
     <string name="tc_app_background">App ausblenden</string>
     <string name="tc_app_close">App schließen</string>
+    <string name="prompt_log_line">Prompt: %1$s · %2$s · #%3$s</string>
+    <string name="prompt_layer_main">Haupt</string>
+    <string name="prompt_layer_chat_only">Haupt (nur Chat)</string>
+    <string name="prompt_layer_android">Android %1$s</string>
+    <string name="tc_app_foreground">Wieder in den Vordergrund</string>
     <string name="tc_web_search">Im Web suchen: %1$s</string>
     <string name="tc_web_fetch">Eine Webseite lesen</string>
     <string name="tc_show_image">Ein Bild anzeigen</string>
@@ -83,6 +90,8 @@
     <string name="tc_read_session">Eine frühere Unterhaltung öffnen</string>
     <string name="tc_search_sessions">Frühere Unterhaltungen durchsuchen: %1$s</string>
     <string name="tc_delete_session">Eine frühere Unterhaltung löschen</string>
+    <string name="tc_list_skills">Schaut, was es kann</string>
+    <string name="tc_load_skill">Lädt, was es über %1$s weiß</string>
     <string name="tc_other">Etwas am Telefon tun</string>
     <string name="tc_a11y_back">Zurückgehen</string>
     <string name="tc_a11y_home">Zum Startbildschirm</string>
@@ -98,10 +107,13 @@
     <string name="tc_key_delete">Löschen</string>
 
     <!-- digital assistant role -->
-    <string name="role_needs_android10">Android 10 oder neuer ist erforderlich, um der digitale Assistent zu sein.</string>
     <string name="role_unavailable">Die Rolle des digitalen Assistenten ist auf diesem Gerät nicht verfügbar.</string>
+    <string name="role_open_settings">Die Systemeinstellung für den digitalen Assistenten wird geöffnet: wähle dort MongoIA als Assistenten-App.</string>
     <string name="role_already">MongoIA ist bereits der digitale Assistent.</string>
-    <string name="role_request_failed">Die Assistenten-Rolle konnte nicht angefragt werden: %1$s</string>
+    <string name="overlay_already">MongoIA darf bereits über anderen Apps erscheinen.</string>
+    <string name="overlay_open_failed">Die Berechtigungseinstellungen konnten nicht geöffnet werden.</string>
+    <string name="foreground_needs_permission">Um wieder in den Vordergrund zu kommen, muss MongoIA der digitale Assistent sein oder die Berechtigung «Über anderen Apps anzeigen» haben.</string>
+    <string name="foreground_failed">Konnte nicht in den Vordergrund zurückkehren.</string>
 
     <!-- ask_user dialog -->
     <string name="ask_title">Frage</string>
@@ -118,4 +130,6 @@
     <string name="settings_assistant_desc">Erlaubt Werkzeuge, die Assistenten-Berechtigungen brauchen: Bedienungshilfen, Benachrichtigungen und Helligkeit. Erfordert Agent an.</string>
     <string name="settings_protected_filter">Apps filtern…</string>
     <string name="settings_protected_filter_clear">Filter löschen</string>
+    <string name="tool_limit_reached">Ich habe das Limit von %1$d aufeinanderfolgenden Tool-Aufrufen erreicht und musste die Aufgabe abbrechen. Wenn ich weitermachen soll, erhöhe dieses Limit in Einstellungen → Maximale Tool-Aufrufe und frag mich noch einmal.</string>
+    <string name="tool_limit_reached_max">Ich habe das Limit von %1$d aufeinanderfolgenden Tool-Aufrufen erreicht, das ist bereits das höchste, das die App erlaubt, und musste die Aufgabe abbrechen. Teile sie in kleinere Schritte und frag mich noch einmal.</string>
 </resources>

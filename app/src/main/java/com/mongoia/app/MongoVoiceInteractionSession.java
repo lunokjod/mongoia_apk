@@ -132,14 +132,14 @@ public class MongoVoiceInteractionSession extends VoiceInteractionSession {
     }
 
     /* Puts the assist data and the screenshot stored so far into AssistContext; the screenshot
-       is compressed to a file there, so the bitmap can be recycled. */
+       is compressed to a file there, so the bitmap can be recycled. store() is called even when
+       no assist data arrived: it checks the protected-apps guard (the package comes from the
+       structure, and an unknown one counts as protected) and drops the screenshot too. */
     private void publish() {
         try {
             Context ctx = getContext();
             if (ctx == null) return;
-            if (structure != null || content != null) {
-                AssistContext.store(ctx, structure, content);
-            }
+            AssistContext.store(ctx, structure, content);
             if (screenshot != null) {
                 Bitmap shot = screenshot;
                 screenshot = null;

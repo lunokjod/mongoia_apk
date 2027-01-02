@@ -30,6 +30,8 @@
     <string name="settings_protected_apps_desc">O MongoIA não lerá as suas notificações nem o ecrã, não fará capturas de ecrã e não lhes tocará.</string>
     <string name="settings_protect_all">Proteger tudo</string>
     <string name="settings_assistant_role">Definir como assistente digital</string>
+    <string name="settings_overlay_permission">Permissão «Mostrar sobre outras apps»</string>
+    <string name="settings_foreground_test">Teste: voltar ao primeiro plano</string>
 
     <!-- chat lines describing the tool calls, in words a non-technical user understands -->
     <string name="tc_open_app">Abrir %1$s</string>
@@ -64,6 +66,11 @@
     <string name="tc_clear_notifications">A limpar as notificações</string>
     <string name="tc_app_background">A ocultar a aplicação</string>
     <string name="tc_app_close">A fechar a aplicação</string>
+    <string name="prompt_log_line">Prompt: %1$s · %2$s · #%3$s</string>
+    <string name="prompt_layer_main">principal</string>
+    <string name="prompt_layer_chat_only">principal (só chat)</string>
+    <string name="prompt_layer_android">Android %1$s</string>
+    <string name="tc_app_foreground">Voltar ao primeiro plano</string>
     <string name="tc_web_search">A procurar na Internet: %1$s</string>
     <string name="tc_web_fetch">A ler uma página web</string>
     <string name="tc_show_image">A mostrar uma imagem</string>
@@ -83,6 +90,8 @@
     <string name="tc_read_session">A abrir uma conversa anterior</string>
     <string name="tc_search_sessions">A procurar nas conversas anteriores: %1$s</string>
     <string name="tc_delete_session">A eliminar uma conversa anterior</string>
+    <string name="tc_list_skills">A ver o que sabe fazer</string>
+    <string name="tc_load_skill">A carregar o que sabe sobre %1$s</string>
     <string name="tc_other">A fazer uma ação no telemóvel</string>
     <string name="tc_a11y_back">A retroceder</string>
     <string name="tc_a11y_home">A ir para o início</string>
@@ -98,10 +107,13 @@
     <string name="tc_key_delete">Apagar</string>
 
     <!-- digital assistant role -->
-    <string name="role_needs_android10">É necessário Android 10 ou mais recente para ser o assistente digital.</string>
     <string name="role_unavailable">O papel de assistente digital não está disponível neste dispositivo.</string>
+    <string name="role_open_settings">Abre-se a definição de assistente digital do sistema: escolhe o MongoIA em «Aplicação de assistente digital».</string>
     <string name="role_already">O MongoIA já é o assistente digital.</string>
-    <string name="role_request_failed">Não foi possível pedir o papel de assistente: %1$s</string>
+    <string name="overlay_already">A MongoIA já pode aparecer sobre outras apps.</string>
+    <string name="overlay_open_failed">Não foi possível abrir o ecrã de permissões.</string>
+    <string name="foreground_needs_permission">Para voltar ao primeiro plano, a MongoIA tem de ser o assistente digital ou ter a permissão «Mostrar sobre outras apps».</string>
+    <string name="foreground_failed">Não foi possível voltar ao primeiro plano.</string>
 
     <!-- ask_user dialog -->
     <string name="ask_title">Pergunta</string>
@@ -118,4 +130,6 @@
     <string name="settings_assistant_desc">Permite as ferramentas que precisam de permissões de assistente: acessibilidade, notificações e brilho. Requer Agent ativo.</string>
     <string name="settings_protected_filter">Filtrar aplicações…</string>
     <string name="settings_protected_filter_clear">Limpar o filtro</string>
+    <string name="tool_limit_reached">Atingi o limite de %1$d chamadas seguidas a tools e tive de parar a tarefa. Se quiseres que continue, aumenta este limite em Definições → Máximo de chamadas a tools e pede-me outra vez.</string>
+    <string name="tool_limit_reached_max">Atingi o limite de %1$d chamadas seguidas a tools, que já é o máximo que a aplicação permite, e tive de parar a tarefa. Divide-a em passos mais pequenos e pede-me outra vez.</string>
 </resources>

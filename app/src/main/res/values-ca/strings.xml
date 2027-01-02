@@ -30,6 +30,8 @@
     <string name="settings_protected_apps_desc">MongoIA no llegirà les seves notificacions ni la seva pantalla, no en farà captures i no les tocarà.</string>
     <string name="settings_protect_all">Protegir tot</string>
     <string name="settings_assistant_role">Establir com a assistent digital</string>
+    <string name="settings_overlay_permission">Permís «Mostrar sobre altres apps»</string>
+    <string name="settings_foreground_test">Prova: tornar al primer pla</string>
 
     <!-- chat lines describing the tool calls, in words a non-technical user understands -->
     <string name="tc_open_app">Obrir %1$s</string>
@@ -64,6 +66,11 @@
     <string name="tc_clear_notifications">Esborrar les notificacions</string>
     <string name="tc_app_background">Amagar l\'aplicació</string>
     <string name="tc_app_close">Tancar l\'aplicació</string>
+    <string name="prompt_log_line">Prompt: %1$s · %2$s · #%3$s</string>
+    <string name="prompt_layer_main">principal</string>
+    <string name="prompt_layer_chat_only">principal (només xat)</string>
+    <string name="prompt_layer_android">Android %1$s</string>
+    <string name="tc_app_foreground">Tornar al primer pla</string>
     <string name="tc_web_search">Buscar a Internet: %1$s</string>
     <string name="tc_web_fetch">Llegir una pàgina web</string>
     <string name="tc_show_image">Mostrar una imatge</string>
@@ -83,6 +90,8 @@
     <string name="tc_read_session">Obrir una conversa anterior</string>
     <string name="tc_search_sessions">Buscar en converses anteriors: %1$s</string>
     <string name="tc_delete_session">Esborrar una conversa anterior</string>
+    <string name="tc_list_skills">Mirant què sap fer</string>
+    <string name="tc_load_skill">Carregant el que sap de %1$s</string>
     <string name="tc_other">Fer una acció al telèfon</string>
     <string name="tc_a11y_back">Tornar enrere</string>
     <string name="tc_a11y_home">Anar a l\'inici</string>
@@ -98,10 +107,13 @@
     <string name="tc_key_delete">Esborrar</string>
 
     <!-- digital assistant role -->
-    <string name="role_needs_android10">Cal Android 10 o superior per ser l\'assistent digital.</string>
     <string name="role_unavailable">El rol d\'assistent digital no està disponible en aquest dispositiu.</string>
+    <string name="role_open_settings">S\'obre l\'ajust d\'assistent digital del sistema: tria MongoIA a «Aplicació d\'assistent digital».</string>
     <string name="role_already">MongoIA ja és l\'assistent digital.</string>
-    <string name="role_request_failed">No s\'ha pogut demanar el rol d\'assistent: %1$s</string>
+    <string name="overlay_already">MongoIA ja pot mostrar-se sobre altres apps.</string>
+    <string name="overlay_open_failed">No s\'ha pogut obrir la pantalla de permisos.</string>
+    <string name="foreground_needs_permission">Per tornar al primer pla, MongoIA ha de ser l\'assistent digital o tenir el permís «Mostrar sobre altres apps».</string>
+    <string name="foreground_failed">No s\'ha pogut tornar al primer pla.</string>
 
     <!-- ask_user dialog -->
     <string name="ask_title">Pregunta</string>
@@ -118,4 +130,6 @@
     <string name="settings_assistant_desc">Permet les eines que necessiten permisos d\'assistent: accessibilitat, notificacions i brillantor. Cal tenir Agent activat.</string>
     <string name="settings_protected_filter">Filtrar aplicacions…</string>
     <string name="settings_protected_filter_clear">Esborrar el filtre</string>
+    <string name="tool_limit_reached">He arribat al límit de %1$d crides seguides a eines i he hagut d\'aturar la tasca. Si vols que pugui continuar, apuja aquest límit a Configuració → Màximes crides a tools i torna-m\'ho a demanar.</string>
+    <string name="tool_limit_reached_max">He arribat al límit de %1$d crides seguides a eines, que ja és el màxim que permet l\'aplicació, i he hagut d\'aturar la tasca. Divideix-la en passos més petits i torna-m\'ho a demanar.</string>
 </resources>

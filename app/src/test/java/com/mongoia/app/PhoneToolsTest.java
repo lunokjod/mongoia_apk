@@ -367,6 +367,23 @@ public class PhoneToolsTest {
         }
     }
 
+    /* list_files queries MediaStore with the folder's own RELATIVE_PATH ("Download/MongoIA/"),
+       not with the parent's one */
+    @Test
+    public void folderRelativePathIsTheFoldersOwnPathEndingWithSlash() {
+        String ext = "/storage/emulated/0";
+        assertEquals("Download/MongoIA/",
+                PhoneTools.folderRelativePath(ext, ext + "/Download/MongoIA"));
+        assertEquals("Download/", PhoneTools.folderRelativePath(ext, ext + "/Download"));
+        assertEquals("Download/MongoIA/sub/",
+                PhoneTools.folderRelativePath(ext, ext + "/Download/MongoIA/sub/"));
+        assertNull(PhoneTools.folderRelativePath(ext, ext));
+        assertNull(PhoneTools.folderRelativePath(ext, "/data/local/x"));
+        assertNull(PhoneTools.folderRelativePath(ext, ext + "2/Download"));
+        assertNull(PhoneTools.folderRelativePath(null, ext + "/Download"));
+        assertNull(PhoneTools.folderRelativePath(ext, null));
+    }
+
     @Test
     public void unknownExtensionIsOctetStream() {
         assertEquals("application/octet-stream", SharedFileProvider.mimeOf("data"));
@@ -457,6 +474,33 @@ public class PhoneToolsTest {
         assertEquals(Integer.valueOf(PhoneTools.REQ_ASSISTANT), req.get("set_brightness"));
         assertEquals(Integer.valueOf(PhoneTools.REQ_NONE), req.get("set_volume"));
         assertEquals(Integer.valueOf(PhoneTools.REQ_NONE), req.get("read_file"));
+    }
+
+    /* ------------------------------ Foreground ------------------------------ */
+
+    @Test
+    public void latestPhotoWaitsForTheCameraOnlyRightAfterOpeningIt() {
+        long now = 10_000_000L;
+        /* the camera was just opened: latest=photo waits for the new picture */
+        assertTrue(PhoneTools.cameraPhotoPending(now, now));
+        assertTrue(PhoneTools.cameraPhotoPending(now - 60_000L, now));
+        /* opened long ago: the newest photo is answered directly */
+        assertFalse(PhoneTools.cameraPhotoPending(now - 600_000L, now));
+        /* the camera was never opened, or the clock moved backwards */
+        assertFalse(PhoneTools.cameraPhotoPending(0, now));
+        assertFalse(PhoneTools.cameraPhotoPending(now + 60_000L, now));
+    }
+
+
+    @Test
+    public void foregroundExemptionIsTheAssistantOrTheOverlayPermission() {
+        assertTrue(Foreground.canComeToFront(true, false));
+        assertTrue(Foreground.canComeToFront(false, true));
+        assertTrue(Foreground.canComeToFront(true, true));
+        assertFalse(Foreground.canComeToFront(false, false));
+        /* without a Context there is nothing to start the activity with */
+        assertFalse(Foreground.overlayGranted(null));
+        assertFalse(Foreground.bringToFront(null));
     }
 
     /* ------------------------------ Protected apps filter ------------------------------ */

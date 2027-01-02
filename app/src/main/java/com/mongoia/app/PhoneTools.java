@@ -238,7 +238,11 @@ public final class PhoneTools {
                 PhoneTools::mediaControl));
 
         add(new Tool("open_camera",
-                "Open the camera app.",
+                "Open the camera app (the normal camera: the pictures it takes are saved to the "
+                        + "gallery). To take a photo: open_camera, wait a moment, inspect_screen, "
+                        + "tap_text 'Shutter button', wait a couple of seconds, then "
+                        + "show_image(latest='photo') (it waits for the picture that was just "
+                        + "taken and fails when none was saved instead of showing an old one).",
                 "camera càmera camara foto fotos fer una foto selfie",
                 """
                 {"type":"object","properties":{}}
@@ -345,6 +349,17 @@ public final class PhoneTools {
                 {"type":"object","properties":{"close":{"type":"boolean","description":"false (default) sends MongoIA to the background; true closes it."}}}
                 """,
                 PhoneTools::appBackground));
+
+        add(new Tool("app_foreground",
+                "Bring MongoIA itself back to the foreground (undo app_background) so the user sees "
+                        + "the chat again. It only works when MongoIA is the phone's digital assistant "
+                        + "or has the 'Display over other apps' permission.",
+                "primer pla primerplano foreground tornar tornar a mongoia mostrar recuperar obrir "
+                        + "finestra front sortir del fons amagar invers",
+                """
+                {"type":"object","properties":{}}
+                """,
+                PhoneTools::appForeground));
 
         add(new Tool("web_search",
                 "Search the web (DeepSeek Search): returns ranked results with title, URL, site, "
@@ -551,6 +566,31 @@ public final class PhoneTools {
                 {"type":"object","properties":{"question":{"type":"string","description":"The question, short and clear, in the user's language."},"options":{"type":"array","items":{"type":"string"},"description":"Answer options: buttons for a single choice, checkboxes when multiple=true. Omit for a free-text answer."},"multiple":{"type":"boolean","description":"true: several options can be selected (checkboxes); false (default): only one (buttons)."}},"required":["question"]}
                 """,
                 PhoneTools::askUser));
+
+        add(new Tool("list_skills",
+                "List the skills of this phone: the detailed guides (one per app) that tell you how to "
+                        + "work in that app on this device. Use it to know what you can do with an app "
+                        + "before promising something, and to see which guides load_skill can load. The "
+                        + "skill of the app on screen is already applied to you.",
+                "skills habilitats llistar llista guies guia manuals manual disponibles apps aplicacions "
+                        + "que saps fer que saps saber coneixes coneixements skills list which guides",
+                """
+                {"type":"object","properties":{}}
+                """,
+                PhoneTools::listSkills));
+
+        add(new Tool("load_skill",
+                "Load the full guide (skill) of an app so you can work in it with precision: its "
+                        + "screens, labels, steps and traps. The skill of the app that is on screen is "
+                        + "applied automatically; use this one for any other app (call list_skills to see "
+                        + "them, then give the app name or the package). The skill stays in your "
+                        + "instructions for the rest of the conversation.",
+                "skill habilitat carregar carrega carregar guia guies apren aprendre saber com es fa "
+                        + "load guide learn how to use app aplicació",
+                """
+                {"type":"object","properties":{"skill":{"type":"string","description":"App name or package of the skill, e.g. 'Google Drive' or 'com.google.android.apps.docs'."}},"required":["skill"]}
+                """,
+                PhoneTools::loadSkill));
     }
 
     private static void add(Tool t) {
@@ -564,6 +604,8 @@ public final class PhoneTools {
         synchronized (LOADED_LOCK) {
             LOADED.clear();
         }
+        /* the skills loaded with load_skill belong to the session too */
+        Skills.reset();
     }
 
     /** tools sent to the API: search_tool + the tools already loaded in this session. */
@@ -599,10 +641,37 @@ public final class PhoneTools {
         try {
             AccessibilityNodeInfo root = svc.getRootInActiveWindow();
             if (root != null && root.getPackageName() != null) {
-                return root.getPackageName().toString();
+                String pkg = root.getPackageName().toString();
+                /* with the keyboard open the active window is the keyboard: the app on screen
+                   is the one under it (and the keyboard is not what the guard must judge) */
+                if (!MongoAccessibilityService.isInputMethodPackage(pkg)) return pkg;
             }
         } catch (Exception ignored) {}
+        String under = appWindowPackage(svc);
+        if (under != null) return under;
         return MongoAccessibilityService.foregroundPackage();
+    }
+
+    /* package of the app window on screen (the active one, else the first that is not an
+       input method), or null */
+    private static String appWindowPackage(MongoAccessibilityService svc) {
+        try {
+            List<AccessibilityWindowInfo> ws = svc.getWindows();
+            if (ws == null) return null;
+            String first = null;
+            for (AccessibilityWindowInfo w : ws) {
+                if (w == null || w.getType() == AccessibilityWindowInfo.TYPE_INPUT_METHOD) continue;
+                AccessibilityNodeInfo root = windowRoot(w);
+                if (root == null || root.getPackageName() == null) continue;
+                String pkg = root.getPackageName().toString();
+                if (MongoAccessibilityService.isInputMethodPackage(pkg)) continue;
+                if (w.isActive() || w.isFocused()) return pkg;
+                if (first == null) first = pkg;
+            }
+            return first;
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     /* blocks any interaction/read when the app on screen is protected */
@@ -717,8 +786,9 @@ public final class PhoneTools {
                 + "(show_file: icon + name; tapping it opens the system app chooser), draw maths "
                 + "formulas in the chat (show_formula: LaTeX subset, rendered on the phone), and ask the user "
                 + "a question with tappable options (ask_user), keep a pending task list shown above the chat box "
-                + "(set_todo_list, update_todo_list), and search the "
-                + "web or fetch a web page (web_search, web_fetch). "
+                + "(set_todo_list, update_todo_list), search the "
+                + "web or fetch a web page (web_search, web_fetch), and hide MongoIA or bring it "
+                + "back to the foreground (app_background, app_foreground). "
                 + "Call this tool first with a short "
                 + "query describing the action; the matching tools are returned and become available for you to "
                 + "call afterwards.";
@@ -758,7 +828,7 @@ public final class PhoneTools {
                 + "maths formulas drawn in the chat (show_formula), "
                 + "asking the user a question with answer options (ask_user), the pending task list (set_todo_list, update_todo_list), "
                 + "web search and page fetching (web_search, web_fetch), and sending MongoIA itself to the "
-                + "background (app_background)";
+                + "background or bringing it back to the foreground (app_background, app_foreground)";
     }
 
     /* --------------------------------- Cerca --------------------------------- */
@@ -1348,8 +1418,50 @@ public final class PhoneTools {
         return "Media control sent: " + action;
     }
 
+    /* When open_camera was called: right after that, latest=photo waits for the photo that
+       was just taken instead of returning an older one as if it were the new one */
+    private static volatile long cameraOpenedAt;
+
+    /* how long latest=photo waits for the fresh photo after open_camera */
+    private static final long CAMERA_PHOTO_WAIT_MS = 6000;
+    /* open_camera makes latest=photo wait during this window only */
+    private static final long CAMERA_FRESH_WINDOW_MS = 180000;
+    /* the file time of the new photo can be a second older than the moment the camera opened
+       (file system granularity, MediaStore DATE_ADDED in whole seconds) */
+    private static final long CAMERA_TIME_SLACK_MS = 1500;
+
     private static String openCamera(Context ctx, JSONObject args) {
-        return start(ctx, new Intent(MediaStore.ACTION_IMAGE_CAPTURE), "Camera opened");
+        cameraOpenedAt = System.currentTimeMillis();
+        /* The full camera app: the photos are saved to the gallery. With ACTION_IMAGE_CAPTURE
+           MIUI/HyperOS opens its "one-shot" capture screen (OneShotImageCapture), which asks
+           Start over / Done and hands a thumbnail back to the caller without saving any file,
+           so the picture never reached DCIM/Camera. STILL_IMAGE_CAMERA is the normal camera
+           intent; some camera apps answer it with a special activity (on Honor
+           VoiceAssistantActivity), so the camera app's own launcher activity is started when
+           there is one. */
+        try {
+            Intent intent = new Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA);
+            try {
+                android.content.pm.ResolveInfo ri = ctx.getPackageManager()
+                        .resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY);
+                if (ri != null && ri.activityInfo != null) {
+                    Intent launch = ctx.getPackageManager()
+                            .getLaunchIntentForPackage(ri.activityInfo.packageName);
+                    if (launch != null) intent = launch;
+                }
+            } catch (Exception ignored) {}
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(intent);
+            return "Camera opened";
+        } catch (Exception e) {
+            return start(ctx, new Intent(MediaStore.ACTION_IMAGE_CAPTURE), "Camera opened");
+        }
+    }
+
+    /** Whether latest=photo has to wait for a fresh photo (the camera was just opened). */
+    static boolean cameraPhotoPending(long openedAt, long now) {
+        return openedAt > 0 && now - openedAt >= -CAMERA_TIME_SLACK_MS
+                && now - openedAt <= CAMERA_FRESH_WINDOW_MS;
     }
 
     private static String getDeviceStatus(Context ctx, JSONObject args) {
@@ -1649,6 +1761,7 @@ public final class PhoneTools {
             while (!queue.isEmpty() && visited < 600) {
                 AccessibilityNodeInfo n = queue.poll();
                 visited++;
+                if (n == null) continue;
                 String t = n.getText() != null ? norm(n.getText().toString()) : "";
                 String d = n.getContentDescription() != null ? norm(n.getContentDescription().toString()) : "";
                 if (t.equals(q) || d.equals(q)) {
@@ -1658,7 +1771,7 @@ public final class PhoneTools {
                 if (partial == null && ((!t.isEmpty() && t.contains(q)) || (!d.isEmpty() && d.contains(q)))) {
                     partial = n;
                 }
-                for (int i = 0; i < n.getChildCount(); i++) queue.add(n.getChild(i));
+                addChildren(queue, n);
             }
             AccessibilityNodeInfo target = exact != null ? exact : partial;
             if (target == null) {
@@ -1667,17 +1780,38 @@ public final class PhoneTools {
             }
             AccessibilityNodeInfo clickable = target;
             while (clickable != null && !clickable.isClickable()) clickable = clickable.getParent();
-            boolean done = clickable != null && clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK);
-            if (!done) {
-                Rect r = new Rect();
-                target.getBoundsInScreen(r);
-                if (r.width() > 0 && r.height() > 0) {
-                    done = tapGesture(svc, (r.left + r.right) / 2, (r.top + r.bottom) / 2);
-                }
+            /* A real touch first: custom views (the camera shutter, rows drawn by the app, game
+               surfaces) answer ACCESSIBILITY_ACTION_CLICK with true and then do nothing, so the
+               gesture is what makes the tap effective. ACTION_CLICK stays as the fallback for
+               nodes that are not on screen (a list row scrolled out of view) or when the system
+               refused the gesture. */
+            boolean done = tapNodeGesture(svc, target);
+            if (!done && clickable != null
+                    && clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                done = true;
             }
+            if (!done && clickable != null && clickable != target) done = tapNodeGesture(svc, clickable);
             return done ? "Done: tapped '" + query + "'" : "Could not tap element '" + query + "'.";
         } catch (Exception e) {
+            android.util.Log.i("MongoIA", "tap_text failed", e);
             return "Error tapping: " + e.getClass().getSimpleName() + ": " + e.getMessage();
+        }
+    }
+
+    /* Taps the centre of a node with a real touch, only when the node is on screen: the centre
+       has to fall inside the display and the node has to be visible to the user */
+    private static boolean tapNodeGesture(AccessibilityService svc, AccessibilityNodeInfo node) {
+        try {
+            if (node == null || !node.isVisibleToUser()) return false;
+            Rect r = new Rect();
+            node.getBoundsInScreen(r);
+            if (r.width() <= 0 || r.height() <= 0) return false;
+            android.util.DisplayMetrics dm = svc.getResources().getDisplayMetrics();
+            int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+            if (cx < 0 || cy < 0 || cx >= dm.widthPixels || cy >= dm.heightPixels) return false;
+            return tapGesture(svc, cx, cy);
+        } catch (Exception e) {
+            return false;
         }
     }
 
@@ -1710,6 +1844,23 @@ public final class PhoneTools {
 
     /* --------------------------- Escriure text --------------------------- */
 
+    /*
+     * Children of a node that are really there. AccessibilityNodeInfo.getChild() returns null
+     * for a node that went away while the tree was being walked (screens that change as they are
+     * read: chats, lists, animations) and an ArrayDeque rejects nulls, so queue.add(null) threw
+     * a NullPointerException with no message (the "Error writing: NullPointerException: null" of
+     * type_text and the "Error tapping: NullPointerException: null" of tap_text).
+     */
+    private static void addChildren(ArrayDeque<AccessibilityNodeInfo> queue, AccessibilityNodeInfo node) {
+        try {
+            int count = node.getChildCount();
+            for (int i = 0; i < count; i++) {
+                AccessibilityNodeInfo child = node.getChild(i);
+                if (child != null) queue.add(child);
+            }
+        } catch (Exception ignored) {}
+    }
+
     private static AccessibilityNodeInfo findEditable(AccessibilityNodeInfo node, String query) {
         if (node == null) return null;
         String q = norm(query);
@@ -1719,6 +1870,7 @@ public final class PhoneTools {
         while (!queue.isEmpty() && visited < 800) {
             AccessibilityNodeInfo n = queue.poll();
             visited++;
+            if (n == null) continue;
             if (n.isEditable()) {
                 String t = n.getText() != null ? norm(n.getText().toString()) : "";
                 String d = n.getContentDescription() != null ? norm(n.getContentDescription().toString()) : "";
@@ -1728,7 +1880,7 @@ public final class PhoneTools {
                 }
                 if (t.contains(q) || d.contains(q) || h.contains(q)) return n;
             }
-            for (int i = 0; i < n.getChildCount(); i++) queue.add(n.getChild(i));
+            addChildren(queue, n);
         }
         return null;
     }
@@ -1793,7 +1945,7 @@ public final class PhoneTools {
             }
             refreshNode(target);
             boolean onScreen = !beforeScreen.equals(screenFingerprint(svc.getRootInActiveWindow()));
-            boolean visible = target.isVisibleToUser();
+            boolean visible = nodeVisible(svc, target);
             /* a field the user cannot see that silently keeps the text (Termux's hidden
                terminal_toolbar_text_input) is not a landing: nothing reached the app */
             boolean landedText = textLanded(target, toWrite, beforeText) && (visible || onScreen);
@@ -1804,7 +1956,12 @@ public final class PhoneTools {
                         + " visible=" + visible + " screenChanged=" + onScreen + " ok=" + ok
                         + " landed=" + landedText);
             }
-            if (!ok || !landedText) {
+            /* some editors land the text and still report the action as failed (or keep
+               isVisibleToUser() false): never type it a second time */
+            refreshNode(target);
+            boolean alreadyThere = !ok || !landedText;
+            if (alreadyThere && textLanded(target, toWrite, beforeText)) alreadyThere = false;
+            if (alreadyThere) {
                 /* the node took the action but kept its text (terminals, custom views): type
                    it with the soft keyboard instead */
                 String before = screenFingerprint(root);
@@ -1838,6 +1995,7 @@ public final class PhoneTools {
             return "Text written: " + toWrite + " — but Enter could not be sent ("
                     + NO_ENTER_HINT + ")";
         } catch (Exception e) {
+            android.util.Log.i("MongoIA", "type_text failed", e);
             return "Error writing: " + e.getClass().getSimpleName() + ": " + e.getMessage();
         }
     }
@@ -1951,8 +2109,9 @@ public final class PhoneTools {
         while (!queue.isEmpty() && visited < 800) {
             AccessibilityNodeInfo n = queue.poll();
             visited++;
+            if (n == null) continue;
             if (n.isEditable() || (!editableOnly && offersSetText(n))) return n;
-            for (int i = 0; i < n.getChildCount(); i++) queue.add(n.getChild(i));
+            addChildren(queue, n);
         }
         return null;
     }
@@ -2044,6 +2203,30 @@ public final class PhoneTools {
     /* true when the field really holds what we set: some views accept ACTION_SET_TEXT and
        stay empty (terminals) */
     /*
+     * true when the node is really on screen: the framework flag, or — some editors (Gmail's
+     * compose body) report isVisibleToUser() false while being fully visible — non-empty bounds
+     * inside the window of the app. A field hidden by the app (Termux's toolbar input) has no
+     * usable bounds and is still rejected.
+     */
+    private static boolean nodeVisible(MongoAccessibilityService svc, AccessibilityNodeInfo node) {
+        if (node == null) return false;
+        if (node.isVisibleToUser()) return true;
+        try {
+            Rect b = new Rect();
+            node.getBoundsInScreen(b);
+            if (b.width() <= 0 || b.height() <= 0) return false;
+            AccessibilityNodeInfo root = svc.getRootInActiveWindow();
+            if (root == null) return false;
+            Rect w = new Rect();
+            root.getBoundsInScreen(w);
+            if (w.width() <= 0 || w.height() <= 0) return false;
+            return b.left >= w.left && b.right <= w.right && b.bottom > w.top && b.top < w.bottom;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /*
      * true when the field really holds what we set. An empty field is a no-op (terminals stop
      * there), and a field that still shows the text it had before did not take the action; if
      * the text changed at all it landed (filters may truncate it, password fields mask it).
@@ -2083,7 +2266,7 @@ public final class PhoneTools {
             if (t != null) sb.append(t);
             CharSequence d = n.getContentDescription();
             if (d != null) sb.append(d);
-            for (int i = 0; i < n.getChildCount(); i++) queue.add(n.getChild(i));
+            addChildren(queue, n);
         }
         return sb.length() + ":" + sb.toString().hashCode();
     }
@@ -2153,7 +2336,7 @@ public final class PhoneTools {
                     bestRect = r;
                 }
             }
-            for (int i = 0; i < n.getChildCount(); i++) queue.add(n.getChild(i));
+            addChildren(queue, n);
         }
         return best != null && clickNode(svc, best);
     }
@@ -2180,7 +2363,7 @@ public final class PhoneTools {
                     else if (!d.isEmpty() && d.contains(l) && d.length() <= l.length() + 12) partial = n;
                 }
             }
-            for (int i = 0; i < n.getChildCount(); i++) queue.add(n.getChild(i));
+            addChildren(queue, n);
         }
         return partial != null && clickNode(svc, partial);
     }
@@ -2416,6 +2599,13 @@ public final class PhoneTools {
         return close ? "MongoIA closed." : "MongoIA sent to the background.";
     }
 
+    private static String appForeground(Context ctx, JSONObject args) {
+        if (!Foreground.bringToFront(ctx)) return Foreground.NEEDS_PERMISSION;
+        /* the chat panel is hidden by default: open it so the answer is read on screen */
+        MainActivity.selfShowChat();
+        return "MongoIA is back in the foreground, with the chat on screen.";
+    }
+
     private static String webSearch(Context ctx, JSONObject args) {
         String query = args.optString("query", "").trim();
         if (query.isEmpty()) return "Error: the query is required.";
@@ -2523,6 +2713,28 @@ public final class PhoneTools {
         }
     }
 
+    /* "Download/MongoIA/" for the folder itself (the RELATIVE_PATH of the files it holds), or
+       null when it is not in the shared storage. Used to list a folder in MediaStore on
+       Android 10+: the folder may not exist on disk, so it cannot be asked to isDirectory() */
+    private static String sharedFolderRelativeDir(File dir) {
+        try {
+            String ext = android.os.Environment.getExternalStorageDirectory().getCanonicalPath();
+            return folderRelativePath(ext, dir.getCanonicalPath());
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /* pure, so it is unit tested: "Download/MongoIA/" for a folder inside the shared storage
+       root, or null when it is the root itself or outside it */
+    static String folderRelativePath(String externalRoot, String canonicalPath) {
+        if (externalRoot == null || canonicalPath == null) return null;
+        if (!canonicalPath.startsWith(externalRoot + "/")) return null;
+        String rel = canonicalPath.substring(externalRoot.length() + 1);
+        if (rel.isEmpty()) return null;
+        return rel.endsWith("/") ? rel : rel + "/";
+    }
+
     private static String displayPath(String relDir, String name) {
         return externalRoot() + "/" + relDir + name;
     }
@@ -2606,8 +2818,7 @@ public final class PhoneTools {
         }
         if (target.isDirectory()) return "Error: the path is a directory: " + target;
         if (target.isFile() && target.length() > MAX_READ_BYTES) {
-            return "Error: " + target.getName() + " is too large to read (" + target.length()
-                    + " bytes; max " + (MAX_READ_BYTES / (1024 * 1024)) + " MiB).";
+            return tooLargeToRead(target);
         }
         byte[] data = readFileBytes(ctx, target);
         if (data == null) {
@@ -2631,14 +2842,18 @@ public final class PhoneTools {
     }
 
     /* bytes of a text file: direct read when the path is readable, otherwise (Android 10+,
-       files written through MediaStore) the copy in MediaStore */
+       files written through MediaStore) the copy in MediaStore. A file over MAX_READ_BYTES is
+       refused instead of loaded into memory */
     private static byte[] readFileBytes(Context ctx, File target) {
         if (target.isFile()) {
             try (java.io.FileInputStream fis = new java.io.FileInputStream(target)) {
                 java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
                 byte[] buf = new byte[8192];
                 int n;
-                while ((n = fis.read(buf)) > 0) bos.write(buf, 0, n);
+                while ((n = fis.read(buf)) > 0) {
+                    bos.write(buf, 0, n);
+                    if (bos.size() > MAX_READ_BYTES) return null;
+                }
                 return bos.toByteArray();
             } catch (Exception ignored) {
                 /* Android 10+ may hide the file: try MediaStore below */
@@ -2647,6 +2862,12 @@ public final class PhoneTools {
         if (ctx == null || android.os.Build.VERSION.SDK_INT < 29) return null;
         byte[] data = readSharedDocument(ctx, target);
         return data != null && data.length <= MAX_READ_BYTES ? data : null;
+    }
+
+    /* error message of a file that is over MAX_READ_BYTES */
+    private static String tooLargeToRead(File target) {
+        return "Error: " + target.getName() + " is too large to read (" + target.length()
+                + " bytes; max " + (MAX_READ_BYTES / (1024 * 1024)) + " MiB).";
     }
 
     /* a text file has no NUL bytes in its first 4 KiB */
@@ -2669,6 +2890,7 @@ public final class PhoneTools {
             return "Error: invalid path: " + path;
         }
         if (target.isDirectory()) return "Error: the path is a directory: " + target;
+        if (target.isFile() && target.length() > MAX_READ_BYTES) return tooLargeToRead(target);
         byte[] data = readFileBytes(ctx, target);
         if (data == null) {
             return "Error: the file " + target.getAbsolutePath() + " does not exist or cannot be read.";
@@ -2793,7 +3015,7 @@ public final class PhoneTools {
     /* files of the folder in MediaStore (Android 10+), by name and exact RELATIVE_PATH */
     @android.annotation.TargetApi(29)
     private static void mediaStoreFiles(Context ctx, File dir, java.util.TreeMap<String, Long> files) {
-        String relDir = sharedRelativeDir(dir);
+        String relDir = sharedFolderRelativeDir(dir);
         if (relDir == null) return;
         String lower = relDir.toLowerCase(java.util.Locale.ROOT);
         Uri collection;
@@ -3257,6 +3479,59 @@ public final class PhoneTools {
         listener.onTodoList(tasks, done);
     }
 
+    /* ------------------------------- skills ------------------------------- */
+
+    private static String listSkills(Context ctx, JSONObject args) {
+        if (ctx == null) return "Error: the skills cannot be read without the app context.";
+        List<Skills.Skill> all = Skills.all(ctx);
+        if (all.isEmpty()) return "There are no skills on this phone.";
+        StringBuilder sb = new StringBuilder();
+        sb.append(all.size() == 1 ? "1 skill is available on this phone"
+                : all.size() + " skills are available on this phone").append(":\n");
+        for (Skills.Skill s : all) {
+            sb.append("- ").append(s.label());
+            if (!s.summary.isEmpty()) sb.append(": ").append(s.summary);
+            sb.append('\n');
+        }
+        sb.append("\nThe skill of the app on screen is applied to you automatically; "
+                + "call load_skill with the app name or the package to load any other one.");
+        return sb.toString();
+    }
+
+    private static String loadSkill(Context ctx, JSONObject args) {
+        String query = args.optString("skill", "").trim();
+        if (query.isEmpty()) {
+            return "Error: the app name or the package of the skill is required.";
+        }
+        if (ctx == null) return "Error: the skills cannot be read without the app context.";
+        List<Skills.Skill> all = Skills.all(ctx);
+        List<Skills.Skill> found = Skills.match(all, query);
+        if (found.isEmpty()) {
+            return "No skill matches \"" + query + "\". "
+                    + (all.isEmpty() ? "There are no skills on this phone."
+                    : "Available: " + skillLabels(all) + ".");
+        }
+        if (found.size() > 1) {
+            return "Several skills match \"" + query + "\": " + skillLabels(found)
+                    + ". Call load_skill again with the exact app name or the package.";
+        }
+        Skills.Skill skill = found.get(0);
+        String layer = Prompts.appLayer(ctx, skill.pkg);
+        if (layer.isEmpty()) return "No skill matches \"" + query + "\".";
+        Skills.markLoaded(skill.pkg);
+        return "Skill loaded: " + skill.label() + ". It stays in your instructions for the rest of "
+                + "the conversation.\n\n" + layer;
+    }
+
+    private static String skillLabels(List<Skills.Skill> list) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < list.size(); i++) {
+            if (i > 0) sb.append(", ");
+            sb.append(list.get(i).label());
+        }
+        return sb.toString();
+    }
+
     private static String setTodoList(Context ctx, JSONObject args) {
         JSONArray arr = args.optJSONArray("tasks");
         List<String> texts = new ArrayList<>();
@@ -3482,6 +3757,8 @@ public final class PhoneTools {
     private static final class LoadedImage {
         byte[] bytes;
         String name = "";
+        /* when the image was taken / added, when it is known (latest=), else 0 */
+        long time;
         String error;
     }
 
@@ -3524,13 +3801,30 @@ public final class PhoneTools {
                                 + "ask the user to accept it and try again.";
                         return img;
                     }
-                    LocalImage found = latestImage(ctx, kind);
+                    LocalImage found;
+                    long opened = cameraOpenedAt;
+                    if (cameraPhotoPending(opened, System.currentTimeMillis())) {
+                        /* the camera was just opened: wait for the photo it takes, and never hand
+                           back an older one as if it were the picture just taken */
+                        cameraOpenedAt = 0;
+                        found = waitForNewPhoto(ctx, opened);
+                        if (found == null) {
+                            img.error = "Error: no new photo has been saved (the camera was opened a "
+                                    + "moment ago and no photo newer than that appeared). Do not show "
+                                    + "an older photo as the one just taken: take the photo in the "
+                                    + "camera (tap the shutter button) and try again.";
+                            return img;
+                        }
+                    } else {
+                        found = latestImage(ctx, kind);
+                    }
                     if (found == null) {
                         img.error = "No image found (" + kind + ") on the phone.";
                         return img;
                     }
                     uri = found.uri;
                     latestName = found.name;
+                    img.time = found.time;
                 }
                 img.bytes = readImageUri(ctx, uri);
                 if (img.bytes == null) {
@@ -3606,7 +3900,9 @@ public final class PhoneTools {
         } catch (Exception e) {
             return "Error showing the image: " + e.getClass().getSimpleName() + ": " + e.getMessage();
         }
-        return "Image shown to the user in the chat (" + img.name + "). Tap it to open it.";
+        /* the date lets the model tell a photo taken a moment ago from an old one */
+        String when = img.time > 0 ? ", " + Sessions.date(img.time) : "";
+        return "Image shown to the user in the chat (" + img.name + when + "). Tap it to open it.";
     }
 
     private static String analyzeImage(Context ctx, JSONObject args) {
@@ -3714,13 +4010,30 @@ public final class PhoneTools {
     }
 
     private static LocalImage latestImageFromMediaStore(Context ctx, String kind) {
+        return latestImageFromMediaStore(ctx, kind, false);
+    }
+
+    /* cameraOnly: only the pictures the camera app saved in DCIM/Camera (RELATIVE_PATH on
+       Android 10+, the file path below) */
+    private static LocalImage latestImageFromMediaStore(Context ctx, String kind, boolean cameraOnly) {
         Uri base = MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
         String[] proj = {MediaStore.Images.Media._ID, MediaStore.Images.Media.DISPLAY_NAME,
                 MediaStore.Images.Media.DATE_ADDED};
+        String selection = null;
+        String[] selectionArgs = null;
+        if (cameraOnly) {
+            if (Build.VERSION.SDK_INT >= 29) {
+                selection = MediaStore.MediaColumns.RELATIVE_PATH + " LIKE ?";
+                selectionArgs = new String[]{CAMERA_FOLDER + "%"};
+            } else {
+                selection = MediaStore.Images.Media.DATA + " LIKE ?";
+                selectionArgs = new String[]{"%/" + CAMERA_FOLDER + "/%"};
+            }
+        }
         Cursor c = null;
         try {
-            c = ctx.getContentResolver().query(base, proj, null, null,
-                    MediaStore.Images.Media.DATE_ADDED + " DESC");
+            c = ctx.getContentResolver().query(base, proj, selection, selectionArgs,
+                    MediaStore.Images.Media.DATE_ADDED + " DESC, " + MediaStore.Images.Media._ID + " DESC");
             if (c == null) return null;
             int idCol = c.getColumnIndex(MediaStore.Images.Media._ID);
             int nameCol = c.getColumnIndex(MediaStore.Images.Media.DISPLAY_NAME);
@@ -3746,16 +4059,61 @@ public final class PhoneTools {
         return null;
     }
 
+    /* where the camera app saves the pictures it takes */
+    private static final String CAMERA_FOLDER = "DCIM/Camera";
+
+    /* newest picture of the camera folder on disk (seen even before MediaStore indexes it) */
+    private static LocalImage newestPhotoFile(Context ctx) {
+        LocalImage best = null;
+        try {
+            File dir = new File(android.os.Environment.getExternalStorageDirectory(), CAMERA_FOLDER);
+            File[] files = dir.listFiles();
+            if (files != null) {
+                for (File f : files) {
+                    if (!f.isFile() || !isImageName(f.getName())) continue;
+                    LocalImage c = new LocalImage();
+                    c.uri = Uri.fromFile(f);
+                    c.name = f.getName();
+                    c.time = f.lastModified();
+                    best = newer(best, c);
+                }
+            }
+        } catch (Exception ignored) {}
+        return best;
+    }
+
     /**
      * Newest image of the requested kind: for "screenshot" the newest of the assistant
      * invocation screenshot, the screenshots folders on disk and MediaStore (by real time, so
-     * the one just captured wins even before it is indexed); for "photo"/"any" MediaStore.
+     * the one just captured wins even before it is indexed); for "photo" a real picture of the
+     * camera folder (on disk and in MediaStore), never a screenshot nor an image of another
+     * app's folder — those are only taken when the phone has no photo at all; for "any" the
+     * newest of the screenshots, the camera folder and MediaStore.
      */
     static LocalImage latestImage(Context ctx, String kind) {
-        LocalImage best = null;
-        if (!"photo".equals(kind)) best = newestScreenshotFile(ctx);
-        LocalImage store = latestImageFromMediaStore(ctx, kind);
-        return newer(best, store);
+        if ("photo".equals(kind)) {
+            LocalImage photo = newer(newestPhotoFile(ctx), latestImageFromMediaStore(ctx, "photo", true));
+            return photo != null ? photo : latestImageFromMediaStore(ctx, "photo", false);
+        }
+        LocalImage best = newestScreenshotFile(ctx);
+        if ("any".equals(kind)) best = newer(best, newestPhotoFile(ctx));
+        return newer(best, latestImageFromMediaStore(ctx, kind));
+    }
+
+    /* waits for a photo newer than the moment the camera was opened (the camera app saves it
+       a moment after the shutter); null when nothing new appeared in time */
+    private static LocalImage waitForNewPhoto(Context ctx, long openedAt) {
+        long deadline = System.currentTimeMillis() + CAMERA_PHOTO_WAIT_MS;
+        while (true) {
+            LocalImage shot = latestImage(ctx, "photo");
+            if (shot != null && shot.time >= openedAt - CAMERA_TIME_SLACK_MS) return shot;
+            if (System.currentTimeMillis() >= deadline) return null;
+            try {
+                Thread.sleep(200);
+            } catch (InterruptedException e) {
+                return null;
+            }
+        }
     }
 
     /* waits a moment for the screenshot just taken (the system saves it after the action) */

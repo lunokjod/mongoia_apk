@@ -34,6 +34,10 @@ public final class Sessions {
     private static final String DIR = "sessions";
     private static final int MAX_SESSIONS = 100;
     private static final int TITLE_MAX = 60;
+    /* the chat log of a session is capped (chars and entries) so the session file cannot grow
+       without bound: the newest entries that fit are kept */
+    static final int MAX_LOG_CHARS = 60_000;
+    static final int MAX_LOG_ENTRIES = 300;
     private static final String PREFS = "mongoia";
     private static final String PREF_ACTIVE = "active_session";
 
@@ -159,12 +163,50 @@ public final class Sessions {
         return String.valueOf(id);
     }
 
+    /**
+     * Fingerprint of the last "prompt" entry of a chat log (null when the log has none): the
+     * line that says which prompt the model was running. The next request only shows a new line
+     * when the fingerprint it builds is different.
+     */
+    static String lastPromptFingerprint(JSONArray log) {
+        if (log == null) return null;
+        for (int i = log.length() - 1; i >= 0; i--) {
+            JSONObject e = log.optJSONObject(i);
+            if (e != null && "prompt".equals(e.optString("t", ""))) return e.optString("h", "");
+        }
+        return null;
+    }
+
     /** Appends one entry to the chat log of the session in use (thread-safe). */
     public static synchronized void logAdd(JSONObject entry) {
         if (entry == null) return;
         Session s = active();
         if (s.log == null) s.log = new JSONArray();
         s.log.put(entry);
+        s.log = trimLog(s.log, MAX_LOG_CHARS, MAX_LOG_ENTRIES);
+    }
+
+    /**
+     * The newest entries of a chat log that fit the budget (chars and count): the log saved
+     * with the session never grows without bound. The newest entry is always kept, even when
+     * it alone is bigger than maxChars.
+     */
+    static JSONArray trimLog(JSONArray log, int maxChars, int maxEntries) {
+        if (log == null) return new JSONArray();
+        int n = log.length();
+        int total = 0;
+        int start = n;
+        for (int i = n - 1; i >= 0; i--) {
+            JSONObject e = log.optJSONObject(i);
+            int size = e == null ? 0 : e.toString().length();
+            if (start < n && (total + size > maxChars || n - i > maxEntries)) break;
+            total += size;
+            start = i;
+        }
+        if (start == 0) return log;
+        JSONArray out = new JSONArray();
+        for (int i = start; i < n; i++) out.put(log.opt(i));
+        return out;
     }
 
     /** true when the session in use is the given one. */
@@ -214,7 +256,8 @@ public final class Sessions {
             o.put("updated", s.updated);
             o.put("messages", s.messages);
             o.put("todo", s.todo == null ? new JSONArray() : s.todo);
-            o.put("log", s.log == null ? new JSONArray() : s.log);
+            o.put("log", s.log == null ? new JSONArray()
+                    : trimLog(s.log, MAX_LOG_CHARS, MAX_LOG_ENTRIES));
             File f = new File(dir(ctx), s.id + ".json");
             try (FileOutputStream fos = new FileOutputStream(f)) {
                 fos.write(o.toString().getBytes(StandardCharsets.UTF_8));

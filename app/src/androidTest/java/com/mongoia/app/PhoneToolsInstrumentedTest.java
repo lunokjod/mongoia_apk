@@ -299,6 +299,20 @@ public class PhoneToolsInstrumentedTest {
     }
 
     @Test
+    public void showImageLatestPhotoNeverShowsAnOldPhotoRightAfterOpenCamera() {
+        /* the camera is not really opened here (the intent is swallowed), but open_camera marks
+           the moment: latest=photo waits for the picture and, when none appears, it says so
+           instead of showing an older photo as the new one */
+        Context quiet = new android.content.ContextWrapper(ctx) {
+            @Override
+            public void startActivity(android.content.Intent intent) { }
+        };
+        assertEquals("Camera opened", PhoneTools.execute(quiet, "open_camera", "{}"));
+        String out = PhoneTools.execute(ctx, "show_image", "{\"latest\":\"photo\"}");
+        assertFalse(out, out.startsWith("Image shown"));
+    }
+
+    @Test
     public void fileChooserIntentOpensTheSystemAppChooserWithReadGrant() {
         android.net.Uri uri = android.net.Uri.parse("content://com.mongoia.app.files/foo.txt");
         android.content.Intent chooser = MainActivity.fileChooserIntent(uri, "text/plain", "foo.txt");

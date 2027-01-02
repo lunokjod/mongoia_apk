@@ -35,6 +35,11 @@ public final class AssistContext {
     private static String description = "";
     private static File screenshot;
     private static long storedAt;
+    /* package of the app the stored screen belongs to (for the app layer of the prompt) */
+    private static String packageName;
+    /* the screen of this invocation belongs to a protected app (or to an unknown one): nothing
+       of it is kept, and a screenshot arriving after the structure is dropped too */
+    private static boolean blocked;
 
     private AssistContext() {}
 
@@ -44,16 +49,38 @@ public final class AssistContext {
         description = "";
         screenshot = null;
         storedAt = 0;
+        packageName = null;
+        blocked = false;
+    }
+
+    /* package of the activity the screen belongs to (from the assist structure), or null */
+    static String packageOf(AssistStructure structure) {
+        if (structure == null) return null;
+        try {
+            android.content.ComponentName cn = structure.getActivityComponent();
+            return cn == null ? null : cn.getPackageName();
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     public static synchronized void store(Context ctx, AssistStructure structure, AssistContent content) {
+        String pkg = packageOf(structure);
+        /* Protected apps (and an unknown app, which counts as protected): the screen texts and
+           the screenshot are not kept and never travel to the model. Any screenshot left by an
+           earlier invocation is removed too, so latest=screenshot cannot pick it up either */
+        if (ctx == null || ProtectedApps.isProtected(ctx, pkg)) {
+            description = "";
+            screenshot = null;
+            storedAt = 0;
+            packageName = null;
+            blocked = true;
+            deleteScreenshotFile(ctx);
+            return;
+        }
+        blocked = false;
         StringBuilder sb = new StringBuilder();
 
-        String pkg = null;
-        if (structure != null) {
-            android.content.ComponentName cn = structure.getActivityComponent();
-            if (cn != null) pkg = cn.getPackageName();
-        }
         if (pkg != null && !pkg.isEmpty()) {
             sb.append("app \"").append(appLabel(ctx, pkg)).append("\" (").append(pkg).append(")");
             if (structure.isHomeActivity()) sb.append(" [home screen]");
@@ -80,12 +107,13 @@ public final class AssistContext {
         }
 
         description = sb.length() > MAX_CHARS ? sb.substring(0, MAX_CHARS) + "…" : sb.toString();
+        packageName = pkg;
         /* the screenshot of this invocation is kept: the structure may arrive after it */
         storedAt = android.os.SystemClock.elapsedRealtime();
     }
 
     public static synchronized void storeScreenshot(Context ctx, Bitmap bitmap) {
-        if (bitmap == null) return;
+        if (bitmap == null || blocked) return;
         try {
             File file = new File(ctx.getCacheDir(), "assist_screenshot.png");
             try (FileOutputStream os = new FileOutputStream(file)) {
@@ -98,6 +126,22 @@ public final class AssistContext {
         }
     }
 
+    /* the screenshot of an invocation of a protected app must not stay on disk */
+    private static void deleteScreenshotFile(Context ctx) {
+        if (ctx == null) return;
+        try {
+            new File(ctx.getCacheDir(), "assist_screenshot.png").delete();
+        } catch (Exception ignored) {}
+    }
+
+    /* Package of the app of the stored screen, while it is fresh (null otherwise). Read it
+       before takeDescription(), which consumes the screen */
+    public static synchronized String currentPackage() {
+        if (storedAt == 0
+                || android.os.SystemClock.elapsedRealtime() - storedAt > MAX_AGE_MS) return null;
+        return packageName;
+    }
+
     /** Text to attach to the next question; consumed once, and only while it is fresh. */
     public static synchronized String takeDescription() {
         String text = description;
@@ -106,6 +150,7 @@ public final class AssistContext {
         description = "";
         screenshot = null;
         storedAt = 0;
+        packageName = null;
         if (at == 0 || android.os.SystemClock.elapsedRealtime() - at > MAX_AGE_MS) return "";
         /* the screenshot may have been evicted from the cache in the meantime */
         if (shot != null && shot.isFile()) {

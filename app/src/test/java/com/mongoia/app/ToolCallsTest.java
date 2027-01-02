@@ -28,7 +28,8 @@ public class ToolCallsTest {
             "read_notifications", "clear_notifications", "web_search", "web_fetch", "show_image",
             "analyze_image", "write_file", "read_file", "append_file", "trunc_file", "remove_file",
             "list_files", "show_file", "show_formula", "search_sessions",
-            "set_todo_list", "update_todo_list", "ask_user"));
+            "set_todo_list", "update_todo_list", "ask_user", "app_foreground", "list_skills",
+            "load_skill"));
 
     /* the tools tested in ToolCallsInstrumentedTest (they need the phone's Context) */
     private static final Set<String> TESTED_ON_DEVICE = new HashSet<>(Arrays.asList(
@@ -244,6 +245,23 @@ public class ToolCallsTest {
                 .contains("does not exist or cannot be read"));
     }
 
+    /* a file over MAX_READ_BYTES (8 MiB) is refused instead of loaded into memory */
+    @Test
+    public void truncFileRefusesAHugeFile() throws Exception {
+        java.io.File big = java.io.File.createTempFile("mongoia_big", ".log");
+        try {
+            try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(big, "rw")) {
+                raf.setLength(8L * 1024 * 1024 + 1);
+            }
+            String out = call("trunc_file", new org.json.JSONObject()
+                    .put("path", big.getAbsolutePath()).put("bytes", 10).toString());
+            assertTrue(out, out.contains("is too large to read"));
+            assertEquals(8L * 1024 * 1024 + 1, big.length());
+        } finally {
+            big.delete();
+        }
+    }
+
     @Test
     public void removeFileNeedsAPathAndReportsMissingFiles() {
         assertEquals("Error: the path is required.", call("remove_file", "{}"));
@@ -349,6 +367,32 @@ public class ToolCallsTest {
         assertEquals("Continuar?", asked[0]);
         assertEquals("Sí|No", asked[1]);
         assertEquals("true", asked[2]);
+    }
+
+    /* ------------------------------ foreground ------------------------------ */
+
+    @Test
+    public void appForegroundExplainsWhatItNeedsWhenItCannotComeToTheFront() {
+        /* with no Context (no assistant binding, no overlay permission) there is no exemption */
+        assertEquals(Foreground.NEEDS_PERMISSION, call("app_foreground", "{}"));
+    }
+
+    /* ------------------------------ skills ------------------------------ */
+
+    @Test
+    public void loadSkillNeedsAName() {
+        assertEquals("Error: the app name or the package of the skill is required.",
+                call("load_skill", "{}"));
+        assertEquals("Error: the app name or the package of the skill is required.",
+                call("load_skill", "{\"skill\":\"   \"}"));
+    }
+
+    @Test
+    public void skillsCannotBeReadWithoutThePhoneContext() {
+        /* the guides are assets of the APK: with no Context there is nothing to list */
+        assertTrue(call("list_skills", "{}").contains("without the app context"));
+        assertTrue(call("load_skill", "{\"skill\":\"telegram\"}")
+                .contains("without the app context"));
     }
 
     /* ------------------------------ completeness ------------------------------ */

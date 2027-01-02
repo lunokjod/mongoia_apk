@@ -1,0 +1,325 @@
+package com.mongoia.app;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+import org.junit.Test;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * The prompt is built in layers as Markdown files shipped in assets/prompt (main.md, android.md
+ * and apps/&lt;package&gt;.md). These tests read the same files from the source tree.
+ */
+public class PromptsTest {
+
+    private static final Path DIR = Paths.get("src/main/assets/prompt");
+
+    private static String read(String name) throws Exception {
+        return new String(Files.readAllBytes(DIR.resolve(name)), StandardCharsets.UTF_8);
+    }
+
+    /* every {{placeholder}} used in a file */
+    private static Set<String> placeholders(String text) {
+        Set<String> names = new HashSet<>();
+        Matcher m = Pattern.compile("\\{\\{([a-z_]+)\\}\\}").matcher(text);
+        while (m.find()) names.add(m.group(1));
+        return names;
+    }
+
+    @Test
+    public void composeMainPicksTheToolsOrTheChatOnlyText() {
+        String file = "BASE.\n\n<!-- tools:on -->\nTOOLS.\n\n<!-- tools:off -->\nCHAT ONLY.\n";
+        assertEquals("BASE. TOOLS.", Prompts.composeMain(file, true));
+        assertEquals("BASE. CHAT ONLY.", Prompts.composeMain(file, false));
+        /* without the markers the file is the prompt as it is */
+        assertEquals("Just this.", Prompts.composeMain("  Just this.  ", true));
+        assertEquals("", Prompts.composeMain(null, true));
+    }
+
+    @Test
+    public void fillReplacesOnlyTheKnownPlaceholders() {
+        Map<String, String> vars = new HashMap<>();
+        vars.put("android_version", "15");
+        vars.put("sdk", null);
+        assertEquals("Android 15, API , nothing {{else}}",
+                Prompts.fill("Android {{android_version}}, API {{sdk}}, nothing {{else}}", vars));
+        /* a value that itself looks like a placeholder is not replaced again */
+        Map<String, String> odd = new HashMap<>();
+        odd.put("a", "{{b}}");
+        odd.put("b", "x");
+        assertEquals("{{b}}", Prompts.fill("{{a}}", odd));
+    }
+
+    @Test
+    public void appLayerPathIsBuiltFromThePackageName() {
+        assertEquals("apps/org.telegram.messenger.md",
+                Prompts.appLayerPath("org.telegram.messenger"));
+        assertEquals("apps/com.mongoia.app.md", Prompts.appLayerPath(" com.mongoia.app "));
+        /* only package identifiers: no paths, no empty names */
+        assertNull(Prompts.appLayerPath(null));
+        assertNull(Prompts.appLayerPath(""));
+        assertNull(Prompts.appLayerPath("   "));
+        assertNull(Prompts.appLayerPath("../etc/passwd"));
+        assertNull(Prompts.appLayerPath("org/telegram"));
+        assertNull(Prompts.appLayerPath("single"));
+    }
+
+    @Test
+    public void theMainLayerShipsAsMarkdownWithTheThreeParts() throws Exception {
+        String file = read("main.md");
+        assertTrue(file.contains(Prompts.MARK_TOOLS));
+        assertTrue(file.contains(Prompts.MARK_CHAT_ONLY));
+        String tools = Prompts.composeMain(file, true);
+        String chatOnly = Prompts.composeMain(file, false);
+        assertTrue(tools.contains("search_tool"));
+        assertFalse(chatOnly.contains("search_tool"));
+        assertTrue(chatOnly.contains("No tools are available"));
+        /* the main layer has no placeholders: it is used as it is */
+        assertTrue(placeholders(file).isEmpty());
+    }
+
+    @Test
+    public void theAndroidLayerIsAFilledTemplate() throws Exception {
+        String file = read("android.md");
+        assertTrue(file.contains("{{android_version}}"));
+        assertTrue(file.contains("{{sdk}}"));
+        Set<String> vars = Prompts.deviceVars().keySet();
+        assertTrue("unknown placeholders in android.md: " + placeholders(file),
+                vars.containsAll(placeholders(file)));
+    }
+
+    @Test
+    public void theAppLayersAreFilledWithTheAppNameAndPackage() throws Exception {
+        String file = read("apps/org.telegram.messenger.md");
+        Map<String, String> vars = new HashMap<>();
+        vars.put("app_name", "Telegram");
+        vars.put("package", "org.telegram.messenger");
+        String filled = Prompts.fill(file, vars);
+        assertTrue(filled.contains("# Telegram (org.telegram.messenger)"));
+        /* the instruction that matters in that app: send with the paper-plane button */
+        assertTrue(filled.contains("paper-plane"));
+        assertTrue(filled.contains("Enter"));
+        assertFalse(filled.contains("{{"));
+        /* every app layer may only use the two placeholders the loader fills */
+        assertTrue("unknown placeholders in the app layer: " + placeholders(file),
+                vars.keySet().containsAll(placeholders(file)));
+    }
+
+    @Test
+    public void theGmailLayerShipsWithItsOwnInstructions() throws Exception {
+        String file = read("apps/com.google.android.gm.md");
+        Map<String, String> vars = new HashMap<>();
+        vars.put("app_name", "Gmail");
+        vars.put("package", "com.google.android.gm");
+        String filled = Prompts.fill(file, vars);
+        assertTrue(filled.contains("# Gmail (com.google.android.gm)"));
+        assertFalse(filled.contains("{{"));
+        /* the fields of the compose screen that the loader's field= can find */
+        assertTrue(filled.contains("Compose email"));
+        assertTrue(filled.contains("Subject"));
+        /* the two traps of that app: Enter does not send, and the chip is the recipient */
+        assertTrue(filled.contains("Enter"));
+        assertTrue(filled.contains("chip"));
+        assertTrue("unknown placeholders in the app layer: " + placeholders(file),
+                vars.keySet().containsAll(placeholders(file)));
+    }
+
+    /*
+     * Every file in prompt/apps/ is a skill for one app: these two tests walk the whole directory
+     * instead of naming the files, so a new layer is checked as soon as it is added.
+     */
+    private static java.util.List<Path> appLayerFiles() throws Exception {
+        java.util.List<Path> out = new java.util.ArrayList<>();
+        try (java.util.stream.Stream<Path> s = Files.list(DIR.resolve("apps"))) {
+            s.filter(f -> f.getFileName().toString().endsWith(".md")).sorted().forEach(out::add);
+        }
+        return out;
+    }
+
+    @Test
+    public void everyAppLayerFileIsANamedSkillWithOnlyTheTwoPlaceholders() throws Exception {
+        java.util.List<Path> files = appLayerFiles();
+        assertFalse("no app layer found in " + DIR.resolve("apps"), files.isEmpty());
+        for (Path f : files) {
+            String name = f.getFileName().toString();
+            String pkg = name.substring(0, name.length() - ".md".length());
+            /* the file name is the Android package identifier: the loader must be able to build
+               its path from the package (a stray name would never be picked up) */
+            assertEquals("apps/" + name, Prompts.appLayerPath(pkg));
+            String text = new String(Files.readAllBytes(f), StandardCharsets.UTF_8);
+            assertTrue(name + ": no '# {{app_name}} ({{package}})' title",
+                    text.startsWith("# {{app_name}} ({{package}})"));
+            /* exactly the two placeholders the loader fills: {{app_name}} and {{package}} */
+            assertEquals(name + ": unexpected placeholders",
+                    new HashSet<>(java.util.Arrays.asList("app_name", "package")), placeholders(text));
+            assertTrue(name + " is too short to be a guide", text.length() > 500);
+        }
+    }
+
+    @Test
+    public void theDriveLayerShipsWithItsOwnInstructions() throws Exception {
+        String file = read("apps/com.google.android.apps.docs.md");
+        Map<String, String> vars = new HashMap<>();
+        vars.put("app_name", "Drive");
+        vars.put("package", "com.google.android.apps.docs");
+        String filled = Prompts.fill(file, vars);
+        assertTrue(filled.contains("# Drive (com.google.android.apps.docs)"));
+        assertFalse(filled.contains("{{"));
+        /* the flows that matter: search + open, and the actions sheet of a row */
+        assertTrue(filled.contains("Search in Drive"));
+        assertTrue(filled.contains("More actions for"));
+        /* the traps of that app: the toolbar scrolls away (so the search bar is gone when the
+           list is down), Docs/Sheets/Slides leave the app, and the trash confirmations */
+        assertTrue(filled.contains("scrolls away"));
+        assertTrue(filled.contains("editors.docs"));
+        assertTrue(filled.contains("Move to trash"));
+        assertTrue(filled.contains("Select destination"));
+        assertTrue("unknown placeholders in the app layer: " + placeholders(file),
+                vars.keySet().containsAll(placeholders(file)));
+    }
+
+    @Test
+    public void everySkillCarriesItsOneLineSummary() throws Exception {
+        /* the "<!-- skill: … -->" line under the title is what list_skills shows: one line, short */
+        for (Path f : appLayerFiles()) {
+            String text = new String(Files.readAllBytes(f), StandardCharsets.UTF_8);
+            assertTrue(f.getFileName() + " has no '<!-- skill: … -->' line",
+                    text.contains("<!-- skill: "));
+            String summary = Skills.summary(text);
+            assertFalse(f.getFileName() + " has no summary", summary.isEmpty());
+            assertFalse(f.getFileName() + ": the summary is not one line: " + summary,
+                    summary.contains("\n"));
+            assertTrue(f.getFileName() + ": the summary is too long: " + summary.length(),
+                    summary.length() <= 160);
+            assertFalse(f.getFileName() + ": the summary keeps the marker: " + summary,
+                    summary.contains("<!--") || summary.contains("-->"));
+        }
+        /* with no marker the first sentence under the title is used */
+        assertEquals("Does things", Skills.summary("# Title\n\nDoes things. And more."));
+    }
+
+    @Test
+    public void skillsAreFoundByAppNameOrByPackage() {
+        java.util.List<Skills.Skill> all = java.util.Arrays.asList(
+                new Skills.Skill("com.google.android.apps.docs", "Drive", "files"),
+                new Skills.Skill("org.telegram.messenger", "Telegram", "chats"));
+        assertEquals("com.google.android.apps.docs",
+                Skills.match(all, "com.google.android.apps.docs").get(0).pkg);
+        assertEquals("org.telegram.messenger", Skills.match(all, "Telegram").get(0).pkg);
+        assertEquals("org.telegram.messenger", Skills.match(all, "telegram").get(0).pkg);
+        assertEquals("org.telegram.messenger", Skills.match(all, "obre el telegram").get(0).pkg);
+        assertEquals("com.google.android.apps.docs", Skills.match(all, "drive").get(0).pkg);
+        /* both of them match: the caller has to pick one */
+        assertEquals(1, Skills.match(all, "com.google.android").size());
+        assertTrue(Skills.match(all, "qqqxx").isEmpty());
+        assertTrue(Skills.match(all, "").isEmpty());
+    }
+
+    @Test
+    public void everyAppLayerFileIsAnonymised() throws Exception {
+        /* a skill is written from what the phone shows, but the data seen there (names, numbers,
+           addresses, accounts) must never be copied into the file: only the shape of it */
+        String[][] leaks = {
+                {"an e-mail of a real provider",
+                        "@[A-Za-z0-9._-]+\\.(gmail|googlemail|hotmail|outlook|live|yahoo|icloud|gmx|proton|protonmail)\\b"},
+                {"a phone number with a country code",
+                        "\\+\\d{1,3}[\\s.-]?\\d{2,3}[\\s.-]?\\d{2,3}"},
+                {"a phone number", "\\b[6789]\\d{2}[\\s.-]?\\d{2,3}[\\s.-]?\\d{2,3}\\b"},
+                {"a street address", "(Carrer |Calle |Avinguda |Avenida |C/)"},
+        };
+        for (Path f : appLayerFiles()) {
+            String text = new String(Files.readAllBytes(f), StandardCharsets.UTF_8);
+            for (String[] leak : leaks) {
+                Matcher m = Pattern.compile(leak[1]).matcher(text);
+                assertFalse(f.getFileName() + " contains " + leak[0] + ": " + (m.find() ? m.group() : ""),
+                        m.reset().find());
+            }
+        }
+    }
+
+    @Test
+    public void everyLayerFillsWithItsOwnVariablesAndLeavesNoPlaceholder() throws Exception {
+        Map<String, String> appVars = new HashMap<>();
+        appVars.put("app_name", "Una App");
+        appVars.put("package", "com.example.app");
+        for (Path f : appLayerFiles()) {
+            String name = f.getFileName().toString();
+            String filled = Prompts.fill(new String(Files.readAllBytes(f), StandardCharsets.UTF_8), appVars);
+            assertFalse(name + " keeps a placeholder: " + filled, filled.contains("{{"));
+            assertTrue(name + " lost its title", filled.startsWith("# Una App (com.example.app)"));
+        }
+        Map<String, String> vars = Prompts.deviceVars();
+        /* every device variable is really used by android.md (a typo such as {{modelo}} would
+           leave the text with a placeholder and go unnoticed) */
+        Set<String> used = placeholders(read("android.md"));
+        assertEquals("android.md does not use every device variable", vars.keySet(), used);
+        String android = Prompts.fill(read("android.md"), vars);
+        assertFalse("android.md keeps a placeholder: " + android, android.contains("{{"));
+        assertTrue(android, android.contains("Android " + vars.get("android_version")));
+        assertTrue(android, android.contains(vars.get("model")));
+    }
+
+    @Test
+    public void theCalendarLayerShipsWithItsOwnInstructions() throws Exception {
+        String file = read("apps/com.google.android.calendar.md");
+        Map<String, String> vars = new HashMap<>();
+        vars.put("app_name", "Calendar");
+        vars.put("package", "com.google.android.calendar");
+        String filled = Prompts.fill(file, vars);
+        assertTrue(filled.contains("# Calendar (com.google.android.calendar)"));
+        assertFalse(filled.contains("{{"));
+        /* the two things that make it work: the month grid has no titles (read Schedule) and
+           the drawer is not in the accessibility tree (switch view with tap_xy) */
+        assertTrue(filled.contains("Schedule"));
+        assertTrue(filled.contains("tap_xy"));
+        assertTrue(filled.contains("Creation menu"));
+        assertTrue("unknown placeholders in the app layer: " + placeholders(file),
+                vars.keySet().containsAll(placeholders(file)));
+    }
+
+    @Test
+    public void theContactsLayerShipsWithItsOwnInstructions() throws Exception {
+        String file = read("apps/com.google.android.contacts.md");
+        Map<String, String> vars = new HashMap<>();
+        vars.put("app_name", "Contacts");
+        vars.put("package", "com.google.android.contacts");
+        String filled = Prompts.fill(file, vars);
+        assertTrue(filled.contains("# Contacts (com.google.android.contacts)"));
+        assertFalse(filled.contains("{{"));
+        /* the two flows that matter: search + open, and create with a phone number */
+        assertTrue(filled.contains("Search contacts"));
+        assertTrue(filled.contains("Create contact"));
+        /* the two traps of that app: the phone field has no name (tap first) and deleting a
+           synced contact moves it to the trash instead of deleting it */
+        assertTrue(filled.contains("Move to Trash"));
+        assertTrue(filled.contains("field="));
+        assertTrue("unknown placeholders in the app layer: " + placeholders(file),
+                vars.keySet().containsAll(placeholders(file)));
+    }
+
+    @Test
+    public void fingerprintIsShortStableAndTellsPromptsApart() {
+        String a = "Prompt A: the same text";
+        String fp = Prompts.fingerprint(a);
+        assertEquals(8, fp.length());
+        assertTrue(fp, fp.matches("[0-9a-f]{8}"));
+        /* the same text always gives the same fingerprint; a changed text does not */
+        assertEquals(fp, Prompts.fingerprint(a));
+        assertFalse(fp.equals(Prompts.fingerprint(a + "!")));
+        assertFalse(fp.equals(Prompts.fingerprint("")));
+        /* a null prompt is the empty one, never a crash */
+        assertEquals(Prompts.fingerprint(""), Prompts.fingerprint(null));
+    }
+}

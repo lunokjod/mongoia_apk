@@ -93,6 +93,8 @@ public final class ToolChat {
             case "app_background":
                 return ctx.getString(a.optBoolean("close", false)
                         ? R.string.tc_app_close : R.string.tc_app_background);
+            case "app_foreground":
+                return ctx.getString(R.string.tc_app_foreground);
             case "web_search":
                 return ctx.getString(R.string.tc_web_search, cut(a.optString("query")));
             case "web_fetch":
@@ -132,6 +134,10 @@ public final class ToolChat {
                 return q.isEmpty() ? ctx.getString(R.string.tc_ask_user)
                         : ctx.getString(R.string.tc_ask_user_q, q);
             }
+            case "list_skills":
+                return ctx.getString(R.string.tc_list_skills);
+            case "load_skill":
+                return ctx.getString(R.string.tc_load_skill, appLabel(ctx, a.optString("skill")));
             default:
                 return ctx.getString(R.string.tc_other);
         }

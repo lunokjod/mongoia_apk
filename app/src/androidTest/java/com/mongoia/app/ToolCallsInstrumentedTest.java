@@ -192,7 +192,19 @@ public class ToolCallsInstrumentedTest {
     @Test
     public void openCameraStartsTheCameraIntent() {
         assertEquals("Camera opened", call("open_camera", "{}"));
-        assertEquals(MediaStore.ACTION_IMAGE_CAPTURE, rec.started.get(0).getAction());
+        android.content.Intent started = rec.started.get(0);
+        /* the normal camera app (its launcher activity), not the one-shot capture screen that
+           ACTION_IMAGE_CAPTURE opens on MIUI/HyperOS without saving the photo */
+        assertFalse(String.valueOf(started),
+                MediaStore.ACTION_IMAGE_CAPTURE.equals(started.getAction()));
+        android.content.pm.ResolveInfo ri = ctx.getPackageManager().resolveActivity(
+                new android.content.Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA),
+                android.content.pm.PackageManager.MATCH_DEFAULT_ONLY);
+        assertNotNull(ri);
+        assertNotNull(ri.activityInfo);
+        assertTrue(String.valueOf(started),
+                MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA.equals(started.getAction())
+                        || ri.activityInfo.packageName.equals(started.getPackage()));
     }
 
     /* ------------------------------ sound and brightness ------------------------------ */
@@ -262,6 +274,15 @@ public class ToolCallsInstrumentedTest {
     @Test
     public void appBackgroundReportsTheTaskMove() {
         assertEquals("MongoIA sent to the background.", call("app_background", "{}"));
+    }
+
+    @Test
+    public void appForegroundSaysWhetherItCouldComeBack() {
+        /* either the exemption is in place (assistant role or overlay permission) or the tool
+           answers with what is missing */
+        String out = call("app_foreground", "{}");
+        assertTrue(out, out.equals(Foreground.NEEDS_PERMISSION)
+                || out.equals("MongoIA is back in the foreground, with the chat on screen."));
     }
 
     /* ------------------------------ sessions ------------------------------ */
@@ -538,6 +559,52 @@ public class ToolCallsInstrumentedTest {
         } finally {
             PhoneTools.execute(ctx, "remove_file", json(path));
         }
+    }
+
+    /* ------------------------------ skills ------------------------------ */
+
+    @Test
+    public void listSkillsNamesTheGuidesAndLoadSkillLoadsOne() {
+        String list = call("list_skills", "{}");
+        assertTrue(list, list.contains("com.google.android.apps.docs"));
+        assertTrue(list, list.contains("org.telegram.messenger"));
+        assertTrue(list, list.contains("load_skill"));
+        assertFalse(list, list.contains("<!--"));
+
+        String loaded = call("load_skill", "{\"skill\":\"telegram\"}");
+        assertTrue(loaded, loaded.startsWith("Skill loaded: Telegram (org.telegram.messenger)"));
+        assertTrue(loaded, loaded.contains("Search Chats"));
+
+        /* what was loaded with load_skill stays in the system prompt of the next requests */
+        assertTrue(DeepSeekClient.systemPrompt(ctx, true, null)
+                .contains("# Telegram (org.telegram.messenger) on Android"));
+        /* the app layer of the app on screen is not repeated twice (one title, not two) */
+        assertEquals(1, count(DeepSeekClient.systemPrompt(ctx, true, "org.telegram.messenger"),
+                "# Telegram (org.telegram.messenger) on Android"));
+        /* another app on screen: the loaded skill is still there, next to that app's own layer */
+        assertEquals(1, count(DeepSeekClient.systemPrompt(ctx, true, "com.google.android.gm"),
+                "# Telegram (org.telegram.messenger) on Android"));
+        Skills.reset();
+        assertFalse(DeepSeekClient.systemPrompt(ctx, true, null)
+                .contains("# Telegram (org.telegram.messenger) on Android"));
+
+        /* an app with no skill says which ones exist, and a package works too */
+        String none = call("load_skill", "{\"skill\":\"com.example.nothing\"}");
+        assertTrue(none, none.startsWith("No skill matches"));
+        assertTrue(none, none.contains("com.google.android.gm"));
+        String byPackage = call("load_skill", "{\"skill\":\"com.google.android.gm\"}");
+        assertTrue(byPackage, byPackage.startsWith("Skill loaded: Gmail (com.google.android.gm)"));
+        Skills.reset();
+    }
+
+    private static int count(String text, String part) {
+        int n = 0;
+        int i = 0;
+        while ((i = text.indexOf(part, i)) >= 0) {
+            n++;
+            i += part.length();
+        }
+        return n;
     }
 
     /* ------------------------------ images ------------------------------ */

@@ -65,6 +65,39 @@ public class SessionsTest {
         Sessions.reset();
     }
 
+    @Test
+    public void logAddKeepsTheLogCapped() throws Exception {
+        Sessions.reset();
+        for (int i = 0; i < Sessions.MAX_LOG_ENTRIES + 50; i++) {
+            Sessions.logAdd(new JSONObject().put("t", "q").put("s", "e" + i));
+        }
+        assertEquals(Sessions.MAX_LOG_ENTRIES, Sessions.active().log.length());
+        assertEquals("e50", Sessions.active().log.getJSONObject(0).getString("s"));
+        Sessions.reset();
+    }
+
+    @Test
+    public void trimLogKeepsTheNewestEntriesThatFitTheBudget() throws Exception {
+        JSONArray log = new JSONArray();
+        for (int i = 0; i < 10; i++) log.put(new JSONObject().put("t", "q").put("s", "entry " + i));
+
+        JSONArray all = Sessions.trimLog(log, 100_000, 10);
+        assertEquals(10, all.length());
+        assertEquals("entry 0", all.getJSONObject(0).getString("s"));
+
+        JSONArray newest5 = Sessions.trimLog(log, 100_000, 5);
+        assertEquals(5, newest5.length());
+        assertEquals("entry 5", newest5.getJSONObject(0).getString("s"));
+        assertEquals("entry 9", newest5.getJSONObject(4).getString("s"));
+
+        /* the newest entry is always kept, even when it alone goes over the char budget */
+        JSONArray tiny = Sessions.trimLog(log, 1, 100);
+        assertEquals(1, tiny.length());
+        assertEquals("entry 9", tiny.getJSONObject(0).getString("s"));
+
+        assertEquals(0, Sessions.trimLog(null, 100, 10).length());
+    }
+
     /* ------------------------------ stripMeta ------------------------------ */
 
     @Test
@@ -333,5 +366,21 @@ public class SessionsTest {
     public void matchesNothing() throws Exception {
         Sessions.Session s = session(m("user", "[time: 10:00 | origin: text]\nhola"));
         assertTrue(Sessions.matches(s, "inexistent", 5).isEmpty());
+    }
+
+    @Test
+    public void lastPromptFingerprintReturnsTheNewestPromptLine() throws Exception {
+        org.json.JSONArray log = new org.json.JSONArray()
+                .put(new org.json.JSONObject().put("t", "q").put("s", "hola"))
+                .put(new org.json.JSONObject().put("t", "prompt").put("s", "Prompt: main")
+                        .put("h", "aaaaaaaa"))
+                .put(new org.json.JSONObject().put("t", "tool").put("n", "open_app").put("a", "{}"))
+                .put(new org.json.JSONObject().put("t", "prompt").put("s", "Prompt: main + Android")
+                        .put("h", "bbbbbbbb"));
+        assertEquals("bbbbbbbb", Sessions.lastPromptFingerprint(log));
+        /* a log without a prompt line (or no log at all) has none */
+        assertNull(Sessions.lastPromptFingerprint(
+                new org.json.JSONArray().put(new org.json.JSONObject().put("t", "q"))));
+        assertNull(Sessions.lastPromptFingerprint(null));
     }
 }

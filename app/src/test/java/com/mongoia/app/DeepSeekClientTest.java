@@ -321,13 +321,26 @@ public class DeepSeekClientTest {
         assertFalse(out.toString().contains("latest_reminder"));
     }
 
+    /* the prompt lives in the Markdown files of assets/prompt (read from the APK at runtime):
+       the tests read the same files from the source tree */
+    private static final java.nio.file.Path PROMPT_DIR = java.nio.file.Paths.get("src/main/assets/prompt");
+
+    private static String readPrompt(String name) throws Exception {
+        return new String(java.nio.file.Files.readAllBytes(PROMPT_DIR.resolve(name)),
+                java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    private static String mainLayer(boolean agentOn) throws Exception {
+        return Prompts.composeMain(readPrompt("main.md"), agentOn);
+    }
+
     @Test
-    public void systemPromptHidesTheToolsWhenAgentIsOff() {
-        String withTools = DeepSeekClient.systemPrompt(true);
+    public void systemPromptHidesTheToolsWhenAgentIsOff() throws Exception {
+        String withTools = mainLayer(true);
         assertTrue(withTools.contains("search_tool"));
         assertFalse(withTools.contains("No tools are available"));
 
-        String chatOnly = DeepSeekClient.systemPrompt(false);
+        String chatOnly = mainLayer(false);
         assertFalse(chatOnly.contains("search_tool"));
         assertFalse(chatOnly.contains("You can control the user's phone with tools"));
         assertTrue(chatOnly.contains("No tools are available"));
@@ -335,5 +348,52 @@ public class DeepSeekClientTest {
         assertTrue(chatOnly.contains("You are a helpful assistant"));
         assertTrue(chatOnly.contains("latest_reminder"));
         assertTrue(chatOnly.contains("it stays brief"));
+    }
+
+    @Test
+    public void systemPromptCarriesTheRulesLearnedFromTheSessions() throws Exception {
+        String p = mainLayer(true);
+        /* only claim what a tool confirmed, and check the date of a latest= image */
+        assertTrue(p.contains("Only state that something is done when the tool result confirms it"));
+        assertTrue(p.contains("latest=photo"));
+        assertTrue(p.contains("from a moment ago"));
+        /* protected apps cannot be guessed */
+        assertTrue(p.contains("Settings > Protected apps"));
+        assertTrue(p.contains("unless a tool said so"));
+        /* a failing call is not tried forever */
+        assertTrue(p.contains("after two identical failures stop"));
+        /* fields are focused with type_text field= instead of tapping them */
+        assertTrue(p.contains("prefer type_text with field="));
+        /* wait for the screen a tool just opened before tapping it */
+        assertTrue(p.contains("wait a moment"));
+    }
+
+    @Test
+    public void systemPromptExplainsEveryTagOfTheUserMessage() throws Exception {
+        String p = mainLayer(true);
+        assertTrue(p.contains("[time: HH:mm | origin: …]"));
+        assertTrue(p.contains("[mode: voice — …]"));
+        assertTrue(p.contains("[mode: text — …]"));
+        assertTrue(p.contains("[pending tasks: …]"));
+        assertTrue(p.contains("[screen context: …]"));
+        assertTrue(p.contains("[attached files: …]"));
+        /* voice answers are spoken aloud */
+        assertTrue(p.contains("do not read URLs, paths, ids or code aloud"));
+    }
+
+    @Test
+    public void systemPromptStaysWithinItsBudget() throws Exception {
+        java.util.Map<String, String> vars = new java.util.HashMap<>();
+        vars.put("android_version", "15");
+        vars.put("sdk", "35");
+        vars.put("manufacturer", "Xiaomi");
+        vars.put("model", "2312DRAABG");
+        String layers = mainLayer(true) + "\n\n" + Prompts.fill(readPrompt("android.md"), vars);
+        String sys = layers + " " + DeepSeekClient.nameRuleFor(new String[]{"MongoIA", "Mongo"})
+                + DeepSeekClient.languageRuleFor("ca-ES");
+        assertTrue("main layer is " + mainLayer(true).length() + " chars", mainLayer(true).length() < 5500);
+        assertTrue("system prompt is " + sys.length() + " chars", sys.length() < 8000);
+        assertTrue("chat-only prompt is " + mainLayer(false).length() + " chars",
+                mainLayer(false).length() < 2500);
     }
 }

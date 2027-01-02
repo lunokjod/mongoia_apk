@@ -40,6 +40,35 @@ public final class DeepSeekClient {
         default void onPartial(String text) {}
         /** A tool call made by the model (name and JSON arguments), before it is executed. */
         default void onToolCall(String name, String arguments) {}
+        /**
+         * The system prompt of this request is not the one of the previous request: what it is
+         * made of and its fingerprint (the chat log shows a line for it). Called once, before
+         * the first onToolCall of the turn.
+         */
+        default void onPrompt(PromptInfo info) {}
+    }
+
+    /** What the system prompt of a request is made of, for the chat log line. */
+    public static final class PromptInfo {
+        public final String fingerprint;
+        public final int chars;
+        public final boolean agentEnabled;
+        public final String androidVersion;
+        /* null when the app layer is not part of the prompt */
+        public final String appLabel;
+        public final String appPackage;
+        public final String language;
+
+        PromptInfo(String fingerprint, int chars, boolean agentEnabled, String androidVersion,
+                   String appLabel, String appPackage, String language) {
+            this.fingerprint = fingerprint == null ? "" : fingerprint;
+            this.chars = chars;
+            this.agentEnabled = agentEnabled;
+            this.androidVersion = androidVersion == null ? "" : androidVersion;
+            this.appLabel = appLabel;
+            this.appPackage = appPackage;
+            this.language = language == null ? "" : language;
+        }
     }
 
     private DeepSeekClient() {}
@@ -120,90 +149,36 @@ public final class DeepSeekClient {
                 .getString(PREF_MAX_TOOL_ROUNDS, ""));
     }
 
-    private static final String BASE_PROMPT =
-            "You are a helpful assistant. Always answer in the language indicated below (the one chosen "
-            + "in the app Settings) and keep it short: a sentence or two, or a few short lines when that "
-            + "is clearer. Do not extend yourself. "
-            + "Every user message is preceded by a 'latest_reminder' entry with the date, weekday, location, "
-            + "platform and language, and carries an origin tag and a [pending tasks: …] tag: if the origin is 'audio (transcribed voice)' the user is speaking to you "
-            + "and your answer will be read aloud, so write plain speech (no lists, no symbols, no Markdown); if it is "
-            + "'text typed in the box' the user is writing and you may use Markdown (short lists, bold, code, links) as long as "
-            + "it stays brief. ";
+    /*
+     * The system message is built in layers, all of them Markdown files shipped in the APK
+     * (assets/prompt, see Prompts): the main layer (base + tools, or base + chat-only when the
+     * Agent option is off), the system layer (Android expertise for this device's version) and
+     * the app layer (how to use the app on screen: prompt/apps/<package>.md), then the layers of
+     * the skills the model loaded with load_skill (Skills.loadedText). The name rule and the
+     * LANGUAGE block are added here, built from Settings.
+     */
+    static String systemPrompt(Context ctx, boolean agentEnabled, String appPackage) {
+        return Prompts.main(ctx, agentEnabled)
+                + "\n\n" + Prompts.androidLayer(ctx)
+                + appLayerText(ctx, appPackage)
+                + Skills.loadedText(ctx, appPackage)
+                + " " + nameRule(ctx) + languageRule(ctx);
+    }
 
-    private static final String TOOLS_PROMPT =
-            "You can control the user's phone with tools. At first you only have search_tool, which searches the "
-            + "phone tool catalog (open apps and URLs, list installed apps, find an app from an "
-            + "approximate or misspelled name, dial, SMS, maps, "
-            + "alarms, timers, volume, brightness, flashlight, settings, media, camera, device "
-            + "status, and with accessibility: global actions like back/home/recents/notifications, "
-            + "inspect the screen, tap by text, type text into fields (type_text), press enter, "
-            + "read and clear notifications), understand images (analyze_image: URL, path, latest screenshot "
-            + "or photo) and show an image to the user in the chat (show_image: URL, path or latest "
-            + "screenshot/photo; tapping it opens the file). For complex maths formulas load show_formula "
-            + "with search_tool and call it: it draws the formula in the chat on the phone (LaTeX subset: "
-            + "\\frac, \\sqrt, ^ and _, Greek letters, \\sum, \\int, \\left ... \\right, matrices...). The "
-            + "answer text is plain Markdown and cannot show formulas, so do not write raw LaTeX there; "
-            + "very simple expressions can be written inline with Unicode (x², √, ∫). You can list folders and "
-            + "files on the phone with list_files (by default Download/MongoIA, where relative paths live) and "
-            + "read, write, "
-            + "append to, truncate and delete text files: read_file (return its content, with "
-            + "offset/max_chars for big files), write_file (a relative path goes to Download/MongoIA, visible "
-            + "in the Files app; absolute paths under Download/ or Documents/ work too), append_file (adds "
-            + "text at the end), trunc_file (empties it or keeps its first bytes) and remove_file (deletes "
-            + "it), and offer any file in the "
-            + "chat with show_file (icon + name; tapping it opens the system app chooser). When the user "
-            + "asks for a note, document, list, script or any file, create it with write_file and offer it "
-            + "with show_file; when the user asks what a file says, call read_file first (or list_files to "
-            + "find its name) and never guess "
-            + "its content. When the user attaches or shares a file, the user message has an "
-            + "[attached files: …] tag with its name, MIME and path (a card also shows it in the chat): "
-            + "use that path with read_file (text) or analyze_image (images). "
-            + "When the user "
-            + "asks you to do something on the phone, call search_tool first with a short query; the tools "
-            + "returned will be available and you can call them on the next step. Do not invent tools that were not "
-            + "returned. If a tool call fails, do not repeat the same action over and over nor take "
-            + "screenshots in a loop: after one retry, stop and tell the user what could not be done "
-            + "and why. If the name of an app is not found (the user may have said it wrong or the voice "
-            + "transcription may have misspelled it), call find_app with that name to get the closest "
-            + "installed apps and then open_app with the exact name it returns. If a tool returns that an option is DISABLED (accessibility, notification "
-            + "access, permissions), explain to the user which option it is, what it is for and how to enable it. "
-            + "If the user asks which options or permissions you have enabled, use get_accessibility_status "
-            + "(first via search_tool). After running the tools, briefly confirm the result. "
-            + "You can also search the web (web_search) and read a web page (web_fetch) with search_tool. "
-            + "When something is ambiguous or you need the user to choose or confirm, load ask_user with "
-            + "search_tool and call it: it shows a dialog with the question and the options (buttons, or "
-            + "checkboxes with multiple=true; without options the user types the answer) and returns the "
-            + "answer. Prefer asking to guessing, but do not ask when you can find it yourself. "
-            + "When a job has several steps (or the user asks you to keep track of pending tasks), show the "
-            + "list above the chat box with set_todo_list (load it with search_tool) and keep it up to date "
-            + "with update_todo_list as you progress: mark each task done when it is finished, add or remove "
-            + "tasks, or clear the list when everything is done. The user cannot edit the list; only you do. "
-            + "Every user message carries the current list in its [pending tasks: …] tag: check it on every "
-            + "turn and fix anything stale (a finished task still pending, a task that no longer applies), "
-            + "and clear the list when nothing is pending. Do not leave finished steps pending. "
-            + "The previous chat sessions are kept on the phone: with search_tool you can load list_sessions "
-            + "(id, title, first and last date), search_sessions (find text in the history), read_session "
-            + "(read a whole conversation; it also resumes it, so the following messages go on in that session) "
-            + "and delete_session (delete a session, after confirming with the user). "
-            + "Use them when the user refers to something talked about before, asks to continue an old "
-            + "conversation or wants to find something in the history. "
-            + "When the user invokes you as the phone's digital assistant, their message carries a "
-            + "'screen context' entry with the app and the texts that were on the screen, and the path "
-            + "of a screenshot of it: use it to know what the user is talking about, and that path can "
-            + "be given to analyze_image (path) if you need to see the screen.";
+    /* the app layer (its .md in prompt/apps/), in its own paragraph, or "" when it has none */
+    private static String appLayerText(Context ctx, String appPackage) {
+        String layer = Prompts.appLayer(ctx, appPackage);
+        return layer == null || layer.isEmpty() ? "" : "\n\n" + layer;
+    }
 
-    private static final String CHAT_ONLY_PROMPT =
-            "No tools are available in this conversation (the Agent option is off in Settings): you cannot control "
-            + "the phone, open apps, read or write files, search the web or change anything; you can only answer "
-            + "with what you know. Do not mention tools, tool calls or Settings options; just answer "
-            + "the user. ";
-
-    private static final String SYSTEM_PROMPT = BASE_PROMPT + TOOLS_PROMPT;
-
-    /* System prompt in use: with the Agent option off the tool instructions are replaced by a
-       chat-only rule so the model knows it cannot act on the phone */
-    static String systemPrompt(boolean agentEnabled) {
-        return agentEnabled ? SYSTEM_PROMPT : BASE_PROMPT + CHAT_ONLY_PROMPT;
+    /* name the user sees for a package (the package itself when it cannot be resolved) */
+    private static String appLabel(Context ctx, String pkg) {
+        try {
+            CharSequence label = ctx.getPackageManager().getApplicationLabel(
+                    ctx.getPackageManager().getApplicationInfo(pkg, 0));
+            if (label != null && label.length() > 0) return label.toString();
+        } catch (Exception ignored) {}
+        return pkg;
     }
 
     /* Back = new conversation: the session in use is dropped and the next start begins clean
@@ -211,6 +186,7 @@ public final class DeepSeekClient {
     public static void resetHistory(Context ctx) {
         Sessions.reset(ctx);
         PhoneTools.resetSession();
+        Skills.reset();
         /* the pending task list belongs to the session: a new one starts with no tasks */
         PhoneTools.syncTodoList();
     }
@@ -389,10 +365,38 @@ public final class DeepSeekClient {
                     }
                 }
 
+                /* the app layer is the app of the screen context (assistant invocation) or,
+                   when there is none (or it has no layer: the launcher, Settings...), the last
+                   other app on screen before MongoIA, which is the app the user comes from */
+                String screenPkg = AssistContext.currentPackage();
+                String appPkg = screenPkg != null && !screenPkg.isEmpty() ? screenPkg : null;
+                if (appPkg == null || Prompts.appLayer(appCtx, appPkg).isEmpty()) {
+                    String last = MongoAccessibilityService.lastOtherPackage();
+                    if (last != null && !last.equals(appPkg)
+                            && !Prompts.appLayer(appCtx, last).isEmpty()) {
+                        appPkg = last;
+                    }
+                }
+                android.util.Log.i("MongoIA", "prompt app layer: " + appPkg
+                        + " (screen context: " + screenPkg + ")");
+                boolean agentOn = PhoneTools.agentEnabled(appCtx);
+                String system = systemPrompt(appCtx, agentOn, appPkg);
                 JSONObject sys = new JSONObject();
                 sys.put("role", "system");
-                sys.put("content", systemPrompt(PhoneTools.agentEnabled(appCtx)) + nameRule(appCtx) + languageRule(appCtx));
+                sys.put("content", system);
                 messages.put(sys);
+                /* one chat log line whenever the system prompt changes (layers, size and
+                   fingerprint): it is how the user knows which prompt the model is running */
+                String promptFp = Prompts.fingerprint(system);
+                if (!promptFp.equals(Sessions.lastPromptFingerprint(session.log))) {
+                    boolean hasApp = appPkg != null && !Prompts.appLayer(appCtx, appPkg).isEmpty();
+                    cb.onPrompt(new PromptInfo(promptFp, system.length(), agentOn,
+                            android.os.Build.VERSION.RELEASE,
+                            hasApp ? appLabel(appCtx, appPkg) : null,
+                            hasApp ? appPkg : null,
+                            appCtx.getSharedPreferences("mongoia", Context.MODE_PRIVATE)
+                                    .getString("lang", "ca-ES")));
+                }
                 JSONArray window = historyWindow(history);
                 for (int i = 0; i < window.length(); i++) messages.put(window.getJSONObject(i));
                 turnStart = messages.length();
@@ -595,8 +599,19 @@ public final class DeepSeekClient {
             android.util.Log.i("MongoIA", "tool round " + round + "/" + maxRounds + ", "
                     + r.toolCalls.length() + " tool call(s)");
             if (round == maxRounds) {
-                throw new Exception("Too many consecutive tool calls (" + (maxRounds + 1)
-                        + " requests, limit " + maxRounds + ")");
+                /* the turn is out of tool rounds: instead of leaving a bare error line, the
+                   assistant itself tells the user (in the chat and out loud) that it stopped
+                   and where the limit is raised (Settings > Max tool calls) */
+                android.util.Log.i("MongoIA", "tool round limit reached: " + maxRounds);
+                int limit = Math.max(1, maxRounds);
+                /* the message is written in the language chosen in Settings (this runs on a
+                   worker thread, where the application context's locale is the system's) */
+                String text = UiLocale.wrap(ctx).getString(maxRounds >= MAX_TOOL_ROUNDS
+                        ? R.string.tool_limit_reached_max : R.string.tool_limit_reached, limit);
+                asst.put("content", text);
+                messages.put(asst);
+                outcome.reply = text;
+                return outcome;
             }
             if (!r.content.isEmpty()) cb.onPartial("");
 
