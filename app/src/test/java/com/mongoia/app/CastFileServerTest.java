@@ -25,6 +25,14 @@ public class CastFileServerTest {
     }
 
     @Test
+    public void coverArtIsNamedFromItsFirstBytes() {
+        assertEquals("cover.jpg", MediaTags.imageName(new byte[]{(byte) 0xff, (byte) 0xd8, (byte) 0xff, 0}));
+        assertEquals("cover.png", MediaTags.imageName(new byte[]{(byte) 0x89, 0x50, 0x4e, 0x47}));
+        assertEquals("", MediaTags.imageName(new byte[]{1, 2, 3, 4}));
+        assertEquals("", MediaTags.imageName(null));
+    }
+
+    @Test
     public void tagNumbersAndYearsAreCleanedForTheCast() {
         assertEquals("3", MediaTags.number("3/12"));
         assertEquals("7", MediaTags.number("7"));

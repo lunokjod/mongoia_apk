@@ -379,6 +379,13 @@ A stack of **horizontal spectrum lines** with GL post-processing. Everything liv
   <artist>". `cast_status`/`cast_list` show it as `'Title' by Artist`. Checked on the Mi A3 with a tagged m4a:
   the receiver answered `"metadata":{"metadataType":3,"title":"Prelude in Z","artist":"Els Meus",
   "albumName":"Àlbum de prova","albumArtist":"Artista d'àlbum","trackNumber":3}`.
+- **The cover art of the file travels too.** `MediaTags` keeps the embedded picture (`getEmbeddedPicture()`, name
+  from its first bytes: `cover.jpg` when it starts with `FF D8`, `cover.png` with `89 50 4E 47`) and
+  `CastFileServer.serveCover()` publishes it **from memory** under the same one-shot path — nothing is written to
+  the user's folder, which keeps the media file alone — and `cast_play` adds it as a `WebImage(Uri)` of the
+  metadata, so the receiver shows it while the music plays. Verified with an MP3 whose ID3 carries a 8647-byte
+  JPEG: the receiver metadata came back with the `images` entry pointing at `<token>/cover.jpg` and that URL
+  served the same 8647 bytes as `image/jpeg`.
 - **The Cast SDK only answers on the main thread**: `CastContext.getSharedInstance`, `getMergedSelector`,
   `MediaRouter.*`, `SessionManager.*`, `CastSession.isConnected()`, `CastSession.*` and `RemoteMediaClient.*`
   all throw `IllegalStateException: Must be called from the main thread` anywhere else, while the tools run

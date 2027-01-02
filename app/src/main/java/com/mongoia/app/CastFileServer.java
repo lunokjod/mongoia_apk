@@ -33,6 +33,8 @@ final class CastFileServer {
     private static Thread thread;
     private static File root;
     private static File served;
+    private static byte[] cover;
+    private static String coverName;
     private static String token;
     private static String base;
     private static String url;
@@ -87,6 +89,20 @@ final class CastFileServer {
         return base;
     }
 
+    /**
+     * Publishes the cover art of the file being cast under the same one-shot path (it is not
+     * written to the folder: it is served from memory). Returns its URL, or null.
+     */
+    static synchronized String serveCover(byte[] data, String name) {
+        if (server == null || base == null || data == null || data.length == 0
+                || name == null || name.isEmpty()) {
+            return null;
+        }
+        cover = data;
+        coverName = name;
+        return base + name;
+    }
+
     static synchronized void stop() {
         try {
             if (server != null) {
@@ -98,6 +114,8 @@ final class CastFileServer {
         thread = null;
         root = null;
         served = null;
+        cover = null;
+        coverName = null;
         token = null;
         base = null;
         url = null;
@@ -148,6 +166,11 @@ final class CastFileServer {
             int cut = rel.indexOf('?');
             if (cut >= 0) rel = rel.substring(0, cut);
             String name = java.net.URLDecoder.decode(rel, "UTF-8");
+            byte[] art = cover;
+            if (art != null && name.equals(coverName)) {
+                send(out, "200 OK", SharedFileProvider.mimeOf(name), art, null, head, 0, 0, 0);
+                return;
+            }
             File target = insideRoot(dir, name);
             if (target == null) {
                 send(out, "404 Not Found", "text/plain", "not found".getBytes("UTF-8"), null,

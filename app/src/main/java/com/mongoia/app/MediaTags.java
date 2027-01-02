@@ -21,6 +21,9 @@ final class MediaTags {
     String track = "";
     String disc = "";
     long durationMs;
+    /* the cover embedded in the file (ID3 APIC, MP4 covr...), and the name it takes when served */
+    byte[] art;
+    String artName = "";
 
     private static String cachedPath;
     private static MediaTags cached;
@@ -55,6 +58,13 @@ final class MediaTags {
             tags.track = number(tags.track);
             tags.disc = number(tags.disc);
             tags.year = year(tags.year);
+            try {
+                tags.art = r.getEmbeddedPicture();
+            } catch (Exception ignored) {}
+            if (tags.art != null) {
+                tags.artName = imageName(tags.art);
+                if (tags.artName.isEmpty()) tags.art = null;
+            }
         } catch (Exception ignored) {
         } finally {
             try {
@@ -73,6 +83,16 @@ final class MediaTags {
         } catch (Exception e) {
             return "";
         }
+    }
+
+    /* the name of the embedded picture, from its first bytes (JPEG or PNG), or "" */
+    static String imageName(byte[] data) {
+        if (data == null || data.length < 4) return "";
+        if ((data[0] & 0xff) == 0xff && (data[1] & 0xff) == 0xd8) return "cover.jpg";
+        if ((data[0] & 0xff) == 0x89 && data[1] == 0x50 && data[2] == 0x4e && data[3] == 0x47) {
+            return "cover.png";
+        }
+        return "";
     }
 
     /** "3/12" -> "3" */

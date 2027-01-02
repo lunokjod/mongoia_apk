@@ -263,6 +263,17 @@ final class CastController {
         putNumber(metadata, MediaMetadata.KEY_TRACK_NUMBER, tags.track);
         putNumber(metadata, MediaMetadata.KEY_DISC_NUMBER, tags.disc);
         putYear(metadata, MediaMetadata.KEY_RELEASE_DATE, tags.year);
+        /* the cover art embedded in the file goes to the television through the cast server
+           (the receiver fetches it by URL); nothing is written to the folder */
+        if (tags.art != null && !tags.artName.isEmpty()) {
+            String coverUrl = CastFileServer.serveCover(tags.art, tags.artName);
+            if (coverUrl != null) {
+                try {
+                    metadata.addImage(new com.google.android.gms.common.images.WebImage(
+                            android.net.Uri.parse(coverUrl)));
+                } catch (Exception ignored) {}
+            }
+        }
         MediaInfo info = new MediaInfo.Builder(target)
                 .setStreamType(MediaInfo.STREAM_TYPE_BUFFERED)
                 .setContentType(type)
