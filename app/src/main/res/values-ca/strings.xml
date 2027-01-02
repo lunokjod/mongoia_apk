@@ -112,4 +112,10 @@
     <string name="todo_title">Tasques pendents</string>
     <string name="todo_hide">Amagar</string>
     <string name="todo_show">Mostrar</string>
+    <string name="settings_agent">Agent</string>
+    <string name="settings_agent_desc">Permet a l\'assistent fer servir les eines del telèfon (obrir apps, fitxers, web...). Desactivat, només xateja.</string>
+    <string name="settings_assistant">Assistant</string>
+    <string name="settings_assistant_desc">Permet les eines que necessiten permisos d\'assistent: accessibilitat, notificacions i brillantor. Cal tenir Agent activat.</string>
+    <string name="settings_protected_filter">Filtrar aplicacions…</string>
+    <string name="settings_protected_filter_clear">Esborrar el filtre</string>
 </resources>

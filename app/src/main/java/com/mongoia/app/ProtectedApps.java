@@ -75,6 +75,27 @@ public final class ProtectedApps {
                 .apply();
     }
 
+    /** True when every one of the packages is protected: the "Protect all" switch is on
+     *  only in that case (an empty list falls back to the stored default). */
+    public static boolean areAllProtected(Context ctx, java.util.Collection<String> pkgs) {
+        if (pkgs == null || pkgs.isEmpty()) return isDefaultProtected(ctx);
+        for (String pkg : pkgs) if (!isProtected(ctx, pkg)) return false;
+        return true;
+    }
+
+    /** Filter of the Protected apps list: every word of the query has to appear in the app
+     *  label or its package (case and accent insensitive); an empty query matches everything. */
+    public static boolean matchesFilter(String query, String label, String pkg) {
+        String q = PhoneTools.norm(query);
+        if (q.isEmpty()) return true;
+        String hay = PhoneTools.norm((label == null ? "" : label) + " "
+                + (pkg == null ? "" : pkg));
+        for (String tok : q.split("\\s+")) {
+            if (!tok.isEmpty() && !hay.contains(tok)) return false;
+        }
+        return true;
+    }
+
     /** Message the tools return when they hit a protected app. */
     static String blockedMessage(Context ctx, String pkg) {
         if (pkg == null || pkg.isEmpty()) {

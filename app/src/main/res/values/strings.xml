@@ -112,4 +112,10 @@
     <string name="todo_title">Pending tasks</string>
     <string name="todo_hide">Hide</string>
     <string name="todo_show">Show</string>
+    <string name="settings_agent">Agent</string>
+    <string name="settings_agent_desc">Lets the assistant use the phone tools (open apps, files, web...). Off: it only chats.</string>
+    <string name="settings_assistant">Assistant</string>
+    <string name="settings_assistant_desc">Allows the tools that need assistant permissions: accessibility, notifications and brightness. Needs Agent on.</string>
+    <string name="settings_protected_filter">Filter apps…</string>
+    <string name="settings_protected_filter_clear">Clear filter</string>
 </resources>

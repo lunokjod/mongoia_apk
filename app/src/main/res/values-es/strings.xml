@@ -112,4 +112,10 @@
     <string name="todo_title">Tareas pendientes</string>
     <string name="todo_hide">Ocultar</string>
     <string name="todo_show">Mostrar</string>
+    <string name="settings_agent">Agent</string>
+    <string name="settings_agent_desc">Permite al asistente usar las herramientas del teléfono (abrir apps, archivos, web...). Desactivado, solo conversa.</string>
+    <string name="settings_assistant">Assistant</string>
+    <string name="settings_assistant_desc">Permite las herramientas que necesitan permisos de asistente: accesibilidad, notificaciones y brillo. Requiere Agent activado.</string>
+    <string name="settings_protected_filter">Filtrar aplicaciones…</string>
+    <string name="settings_protected_filter_clear">Borrar el filtro</string>
 </resources>

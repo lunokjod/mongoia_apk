@@ -85,7 +85,14 @@ public class ToggleSwitch extends View {
     }
 
     @Override
+    public void setEnabled(boolean enabled) {
+        super.setEnabled(enabled);
+        setAlpha(enabled ? 1f : 0.35f);
+    }
+
+    @Override
     public boolean performClick() {
+        if (!isEnabled()) return false;
         toggle();
         return super.performClick();
     }

@@ -421,4 +421,60 @@ public class PhoneToolsTest {
         assertTrue(out, out.contains("Pending task list (1 task)"));
         assertTrue(out, out.contains("1. [ ] B"));
     }
+
+    /* ------------------------------ Agent / Assistant toggles ------------------------------ */
+
+    @Test
+    public void settingsTogglesGateTheTools() {
+        /* Agent on + Assistant on: every requirement passes */
+        assertTrue(PhoneTools.allowedBySettings(true, true, PhoneTools.REQ_NONE));
+        assertTrue(PhoneTools.allowedBySettings(true, true, PhoneTools.REQ_A11Y));
+        assertTrue(PhoneTools.allowedBySettings(true, true, PhoneTools.REQ_NOTIF));
+        assertTrue(PhoneTools.allowedBySettings(true, true, PhoneTools.REQ_ASSISTANT));
+
+        /* Agent off: no tool at all, not even the plain ones */
+        assertFalse(PhoneTools.allowedBySettings(false, true, PhoneTools.REQ_NONE));
+        assertFalse(PhoneTools.allowedBySettings(false, true, PhoneTools.REQ_A11Y));
+        assertFalse(PhoneTools.allowedBySettings(false, false, PhoneTools.REQ_NONE));
+
+        /* Assistant off: plain tools stay, the assistant-permission ones do not */
+        assertTrue(PhoneTools.allowedBySettings(true, false, PhoneTools.REQ_NONE));
+        assertFalse(PhoneTools.allowedBySettings(true, false, PhoneTools.REQ_A11Y));
+        assertFalse(PhoneTools.allowedBySettings(true, false, PhoneTools.REQ_NOTIF));
+        assertFalse(PhoneTools.allowedBySettings(true, false, PhoneTools.REQ_ASSISTANT));
+    }
+
+    @Test
+    public void theAssistantOnlyToolsAreMarkedAsSuch() {
+        /* the tools hidden when Assistant is off: accessibility, notifications and brightness */
+        java.util.Map<String, Integer> req = new java.util.HashMap<>();
+        for (String name : PhoneTools.toolNames()) {
+            req.put(name, PhoneTools.requirementOf(name));
+        }
+        assertEquals(Integer.valueOf(PhoneTools.REQ_A11Y), req.get("tap_xy"));
+        assertEquals(Integer.valueOf(PhoneTools.REQ_A11Y), req.get("inspect_screen"));
+        assertEquals(Integer.valueOf(PhoneTools.REQ_NOTIF), req.get("read_notifications"));
+        assertEquals(Integer.valueOf(PhoneTools.REQ_ASSISTANT), req.get("set_brightness"));
+        assertEquals(Integer.valueOf(PhoneTools.REQ_NONE), req.get("set_volume"));
+        assertEquals(Integer.valueOf(PhoneTools.REQ_NONE), req.get("read_file"));
+    }
+
+    /* ------------------------------ Protected apps filter ------------------------------ */
+
+    @Test
+    public void protectedAppsFilterMatchesEveryWordOfTheLabelOrPackage() {
+        assertTrue(ProtectedApps.matchesFilter("", "WhatsApp", "com.whatsapp"));
+        assertTrue(ProtectedApps.matchesFilter("  ", "WhatsApp", "com.whatsapp"));
+        assertTrue(ProtectedApps.matchesFilter("whats", "WhatsApp", "com.whatsapp"));
+        /* case and accent insensitive */
+        assertTrue(ProtectedApps.matchesFilter("musica", "Música", "com.spotify.music"));
+        assertTrue(ProtectedApps.matchesFilter("MÚSICA", "Música", "com.spotify.music"));
+        /* every word must appear (label or package) */
+        assertTrue(ProtectedApps.matchesFilter("whats app", "WhatsApp", "com.whatsapp"));
+        assertTrue(ProtectedApps.matchesFilter("whats com.whats", "WhatsApp", "com.whatsapp"));
+        assertFalse(ProtectedApps.matchesFilter("whats app telegram", "WhatsApp", "com.whatsapp"));
+        assertFalse(ProtectedApps.matchesFilter("xyz", "WhatsApp", "com.whatsapp"));
+        assertTrue(ProtectedApps.matchesFilter("maps", null, "com.google.android.apps.maps"));
+        assertTrue(ProtectedApps.matchesFilter("", null, null));
+    }
 }

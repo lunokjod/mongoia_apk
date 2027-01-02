@@ -53,6 +53,8 @@ public class MainActivity extends Activity {
     private java.util.concurrent.CompletableFuture<String[]> questionAnswer;
     private View chatPanel;        /* log + answer */
     private View inputBar;         /* the "Pregunta a MongoIA..." row */
+    private View attachAnchor;     /* the input box the clip popup opens above */
+    private android.widget.PopupWindow attachPopup;
     private LinearLayout todoPanel; /* pending task list (set_todo_list), above the input bar */
     private String[] todoTasks = new String[0];
     private boolean[] todoDone = new boolean[0];
@@ -343,6 +345,7 @@ public class MainActivity extends Activity {
         attachLp.setMargins(dp(4), 0, 0, 0);
         inputBox.addView(attachBtn, attachLp);
         attachBtn.setOnClickListener(v -> showAttachMenu());
+        attachAnchor = inputBox;
 
         sendBtn = new ImageButton(this);
         sendBtn.setImageResource(android.R.drawable.ic_menu_send);
@@ -502,14 +505,82 @@ public class MainActivity extends Activity {
         input.requestFocus();
     }
 
-    /* The clip menu: a file (system picker) or a photo (galleries / photo picker). What is
-       picked becomes a card in the chat and travels with the next question (its path goes in
-       the message so the model can open it). */
+    private void dismissAttachPopup() {
+        if (attachPopup != null) {
+            attachPopup.dismiss();
+            attachPopup = null;
+        }
+    }
+
+    /* The clip menu: a small popup above the input bar with two rows (icon + label) in the
+       bar's grey. Tapping outside closes it without choosing anything. What is picked becomes
+       a card in the chat and travels with the next question (its path goes in the message so
+       the model can open it). */
     private void showAttachMenu() {
-        String[] items = {getString(R.string.attach_file), getString(R.string.attach_photo)};
-        new android.app.AlertDialog.Builder(this)
-                .setItems(items, (d, which) -> pickFile(which == 1))
-                .show();
+        if (attachPopup != null && attachPopup.isShowing()) {
+            dismissAttachPopup();
+            return;
+        }
+        if (attachAnchor == null) return;
+
+        LinearLayout menu = new LinearLayout(this);
+        menu.setOrientation(LinearLayout.VERTICAL);
+        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+        bg.setColor(Color.parseColor("#1E1E1E"));
+        bg.setCornerRadius(dp(14));
+        bg.setStroke(dp(1), Color.parseColor("#444444"));
+        menu.setBackground(bg);
+        menu.setPadding(dp(6), dp(6), dp(6), dp(6));
+        menu.setClipToOutline(true);
+
+        addAttachRow(menu, R.drawable.ic_file, getString(R.string.attach_file), () -> pickFile(false));
+        addAttachRow(menu, R.drawable.ic_file_image, getString(R.string.attach_photo), () -> pickFile(true));
+
+        final android.widget.PopupWindow popup = new android.widget.PopupWindow(menu,
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, true);
+        popup.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+        popup.setOutsideTouchable(true);
+        popup.setFocusable(true);
+        popup.setElevation(dp(8));
+        popup.setOnDismissListener(() -> {
+            if (attachPopup == popup) attachPopup = null;
+        });
+        attachPopup = popup;
+
+        menu.measure(View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        int mh = menu.getMeasuredHeight();
+        /* the popup sits just above the input bar, aligned with its left edge */
+        popup.showAsDropDown(attachAnchor, 0, -(attachAnchor.getHeight() + mh + dp(6)));
+    }
+
+    /* one row of the clip popup: [icon] [label] in light grey, ripple on touch */
+    private void addAttachRow(LinearLayout menu, int iconRes, String label, Runnable action) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(12), dp(10), dp(20), dp(10));
+        row.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x33FFFFFF), null, null));
+
+        android.widget.ImageView icon = new android.widget.ImageView(this);
+        icon.setImageResource(iconRes);
+        icon.setColorFilter(Color.parseColor("#CCCCCC"));
+        row.addView(icon, new LinearLayout.LayoutParams(dp(22), dp(22)));
+
+        TextView text = new TextView(this);
+        text.setText(label);
+        text.setTextColor(Color.parseColor("#CCCCCC"));
+        text.setTextSize(16);
+        text.setPadding(dp(12), 0, 0, 0);
+        row.addView(text);
+
+        row.setOnClickListener(v -> {
+            dismissAttachPopup();
+            action.run();
+        });
+        menu.addView(row, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
     }
 
     private void pickFile(boolean photo) {
@@ -1093,6 +1164,25 @@ public class MainActivity extends Activity {
         roundsField.setPadding(dp(12), dp(10), dp(12), dp(10));
         box.addView(roundsField);
 
+        LinearLayout agentRow = settingsToggleRow(getString(R.string.settings_agent),
+                getString(R.string.settings_agent_desc), PhoneTools.agentEnabled(this));
+        box.addView(agentRow);
+        final ToggleSwitch agentSwitch = (ToggleSwitch) agentRow.getTag();
+
+        LinearLayout assistantRow = settingsToggleRow(getString(R.string.settings_assistant),
+                getString(R.string.settings_assistant_desc), PhoneTools.assistantEnabled(this));
+        box.addView(assistantRow);
+        final ToggleSwitch assistantSwitch = (ToggleSwitch) assistantRow.getTag();
+
+        /* Assistant needs Agent: with Agent off the Assistant switch is off and disabled */
+        final Runnable syncAssistant = () -> {
+            boolean agentOn = agentSwitch.isChecked();
+            if (!agentOn) assistantSwitch.setChecked(false);
+            assistantSwitch.setEnabled(agentOn);
+        };
+        syncAssistant.run();
+        agentSwitch.setOnChangeListener((v, checked) -> syncAssistant.run());
+
         Button protectedBtn = new Button(this);
         protectedBtn.setText(getString(R.string.settings_protected_apps));
         styleDialogButton(protectedBtn, "#7FB3FF", "#2A2A2A");
@@ -1127,6 +1217,11 @@ public class MainActivity extends Activity {
             /* stored clamped, so the field keeps showing the value that is really used */
             if (!rounds.isEmpty()) rounds = String.valueOf(DeepSeekClient.parseToolRounds(rounds));
             prefs.putString(DeepSeekClient.PREF_MAX_TOOL_ROUNDS, rounds);
+            boolean agentOn = agentSwitch.isChecked();
+            prefs.putBoolean(PhoneTools.PREF_AGENT, agentOn);
+            prefs.putBoolean(PhoneTools.PREF_ASSISTANT, agentOn && assistantSwitch.isChecked());
+            /* the loaded tools belong to the old options: start the list clean */
+            PhoneTools.resetSession();
             String oldLang = prefs.getString("lang", "ca-ES");
             String newLang = langCodes[selected[0]];
             prefs.putString("lang", newLang);
@@ -1147,7 +1242,44 @@ public class MainActivity extends Activity {
         buttons.addView(cancelBtn, cancelLp);
         box.addView(buttons);
 
-        openOverlay(box);
+        android.widget.ScrollView scroll = new android.widget.ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setBackgroundColor(Color.BLACK);
+        scroll.addView(box);
+        openOverlay(scroll);
+    }
+
+    /* one Settings row: [title + description] [hand-drawn toggle]; the ToggleSwitch is kept in the row's tag */
+    private LinearLayout settingsToggleRow(String title, String desc, boolean on) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dp(20), 0, 0);
+
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        row.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView titleView = new TextView(this);
+        titleView.setText(title);
+        titleView.setTextColor(Color.WHITE);
+        titleView.setTextSize(16);
+        texts.addView(titleView);
+
+        TextView descView = new TextView(this);
+        descView.setText(desc);
+        descView.setTextColor(Color.parseColor("#AAAAAA"));
+        descView.setTextSize(12);
+        descView.setPadding(0, dp(2), 0, 0);
+        texts.addView(descView);
+
+        ToggleSwitch sw = new ToggleSwitch(this);
+        sw.setChecked(on);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(dp(52), dp(30));
+        slp.setMargins(dp(12), 0, 0, 0);
+        row.addView(sw, slp);
+        row.setTag(sw);
+        return row;
     }
 
     /* Ask the system to make MongoIA the digital assistant (ROLE_ASSISTANT, Android 10+) */
@@ -1180,7 +1312,7 @@ public class MainActivity extends Activity {
 
     /* ------------------------- full screen overlays ------------------------- */
 
-    private void openOverlay(LinearLayout content) {
+    private void openOverlay(View content) {
         closeOverlay();
         FrameLayout o = new FrameLayout(this);
         o.setBackgroundColor(Color.BLACK);
@@ -1419,6 +1551,41 @@ public class MainActivity extends Activity {
         desc.setPadding(0, dp(10), 0, dp(10));
         box.addView(desc);
 
+        /* filter box: only the apps whose label or package contains every typed word stay listed */
+        LinearLayout filterBox = new LinearLayout(this);
+        filterBox.setOrientation(LinearLayout.HORIZONTAL);
+        filterBox.setGravity(Gravity.CENTER_VERTICAL);
+        android.graphics.drawable.GradientDrawable fbg = new android.graphics.drawable.GradientDrawable();
+        fbg.setColor(Color.parseColor("#2A2A2A"));
+        fbg.setCornerRadius(dp(12));
+        fbg.setStroke(dp(1), Color.parseColor("#444444"));
+        filterBox.setBackground(fbg);
+        filterBox.setPadding(dp(12), dp(4), dp(6), dp(4));
+
+        final EditText filterField = new EditText(this);
+        filterField.setHint(getString(R.string.settings_protected_filter));
+        filterField.setHintTextColor(Color.parseColor("#666666"));
+        filterField.setTextColor(Color.WHITE);
+        filterField.setInputType(InputType.TYPE_CLASS_TEXT);
+        filterField.setSingleLine(true);
+        filterField.setBackgroundColor(Color.TRANSPARENT);
+        filterField.setPadding(0, dp(8), 0, dp(8));
+        filterBox.addView(filterField, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        final TextView clearFilter = new TextView(this);
+        clearFilter.setText("\u2715");
+        clearFilter.setTextColor(Color.parseColor("#AAAAAA"));
+        clearFilter.setTextSize(18);
+        clearFilter.setPadding(dp(10), dp(6), dp(10), dp(6));
+        clearFilter.setContentDescription(getString(R.string.settings_protected_filter_clear));
+        clearFilter.setVisibility(View.GONE);
+        clearFilter.setOnClickListener(v -> filterField.setText(""));
+        filterBox.addView(clearFilter);
+
+        box.addView(filterBox, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
         /* "Protect all": switches every row of the list on/off */
         LinearLayout allRow = new LinearLayout(this);
         allRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -1439,6 +1606,27 @@ public class MainActivity extends Activity {
         box.addView(allRow);
 
         final java.util.List<ToggleSwitch> rowSwitches = new java.util.ArrayList<>();
+        final java.util.List<String> rowPkgs = new java.util.ArrayList<>();
+        final java.util.List<View> rowViews = new java.util.ArrayList<>();
+        final java.util.List<String> rowNames = new java.util.ArrayList<>();
+        final java.util.List<String> rowIds = new java.util.ArrayList<>();
+
+        final Runnable applyFilter = () -> {
+            String q = filterField.getText().toString();
+            clearFilter.setVisibility(q.isEmpty() ? View.GONE : View.VISIBLE);
+            for (int i = 0; i < rowViews.size(); i++) {
+                rowViews.get(i).setVisibility(
+                        ProtectedApps.matchesFilter(q, rowNames.get(i), rowIds.get(i))
+                                ? View.VISIBLE : View.GONE);
+            }
+        };
+        filterField.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(android.text.Editable s) {
+                applyFilter.run();
+            }
+        });
         allToggle.setOnChangeListener((v, checked) -> {
             ProtectedApps.setAll(this, checked);
             for (ToggleSwitch sw : rowSwitches) sw.setChecked(checked);
@@ -1503,9 +1691,17 @@ public class MainActivity extends Activity {
                     final ToggleSwitch sw = new ToggleSwitch(this);
                     sw.setChecked(ProtectedApps.isProtected(this, r.pkg));
                     rowSwitches.add(sw);
+                    rowPkgs.add(r.pkg);
                     final String pkg = r.pkg;
                     sw.setOnChangeListener((v, checked) -> {
                         ProtectedApps.set(this, pkg, checked);
+                        /* "Protect all" is on only while every app is protected */
+                        boolean all = true;
+                        for (ToggleSwitch s : rowSwitches) {
+                            if (!s.isChecked()) { all = false; break; }
+                        }
+                        if (all) ProtectedApps.setAll(this, true);
+                        allToggle.setChecked(all);
                         android.util.Log.i("MongoIA", "protected app " + pkg + " -> " + checked);
                         /* the protection changed: new session, so the log cannot mislead the model */
                         startNewSession();
@@ -1531,7 +1727,13 @@ public class MainActivity extends Activity {
 
                     list.addView(row, new LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                    rowViews.add(row);
+                    rowNames.add(r.label);
+                    rowIds.add(r.pkg);
                 }
+                /* the general switch follows the real state of the list, not the stored default */
+                allToggle.setChecked(ProtectedApps.areAllProtected(this, rowPkgs));
+                applyFilter.run();   /* text typed while the list was loading */
                 progress.setVisibility(View.GONE);
                 scroll.setVisibility(View.VISIBLE);
             });
@@ -2620,6 +2822,7 @@ public class MainActivity extends Activity {
             if (imm != null) imm.hideSoftInputFromWindow(logText.getWindowToken(), 0);
             input.clearFocus();
         }
+        if (!visible) dismissAttachPopup();
         for (View v : new View[]{chatPanel, inputBar, todoPanel}) {
             if (v == null) continue;
             if (v == todoPanel && todoPanel.getChildCount() == 0) {
@@ -2788,6 +2991,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        dismissAttachPopup();
         /* leaving the app drops the gesture: cancel instead of sending a half utterance */
         cancelPendingRecord();
         cancelRecording();

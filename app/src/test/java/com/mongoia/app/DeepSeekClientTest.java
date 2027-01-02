@@ -320,4 +320,20 @@ public class DeepSeekClientTest {
         assertEquals(20, out.length());
         assertFalse(out.toString().contains("latest_reminder"));
     }
+
+    @Test
+    public void systemPromptHidesTheToolsWhenAgentIsOff() {
+        String withTools = DeepSeekClient.systemPrompt(true);
+        assertTrue(withTools.contains("search_tool"));
+        assertFalse(withTools.contains("No tools are available"));
+
+        String chatOnly = DeepSeekClient.systemPrompt(false);
+        assertFalse(chatOnly.contains("search_tool"));
+        assertFalse(chatOnly.contains("You can control the user's phone with tools"));
+        assertTrue(chatOnly.contains("No tools are available"));
+        /* the base instructions (language, briefing, reminders) stay in both */
+        assertTrue(chatOnly.contains("You are a helpful assistant"));
+        assertTrue(chatOnly.contains("latest_reminder"));
+        assertTrue(chatOnly.contains("it stays brief"));
+    }
 }

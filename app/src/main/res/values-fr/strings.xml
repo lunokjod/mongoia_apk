@@ -112,4 +112,10 @@
     <string name="todo_title">Tâches en attente</string>
     <string name="todo_hide">Masquer</string>
     <string name="todo_show">Afficher</string>
+    <string name="settings_agent">Agent</string>
+    <string name="settings_agent_desc">Permet à l\'assistant d\'utiliser les outils du téléphone (ouvrir des apps, fichiers, web...). Désactivé, il discute seulement.</string>
+    <string name="settings_assistant">Assistant</string>
+    <string name="settings_assistant_desc">Autorise les outils qui nécessitent des permissions d\'assistant : accessibilité, notifications et luminosité. Nécessite Agent activé.</string>
+    <string name="settings_protected_filter">Filtrer les applications…</string>
+    <string name="settings_protected_filter_clear">Effacer le filtre</string>
 </resources>

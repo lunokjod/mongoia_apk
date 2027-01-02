@@ -112,4 +112,10 @@
     <string name="todo_title">Offene Aufgaben</string>
     <string name="todo_hide">Ausblenden</string>
     <string name="todo_show">Anzeigen</string>
+    <string name="settings_agent">Agent</string>
+    <string name="settings_agent_desc">Erlaubt dem Assistenten die Werkzeuge des Telefons zu nutzen (Apps, Dateien, Web...). Aus: er plaudert nur.</string>
+    <string name="settings_assistant">Assistant</string>
+    <string name="settings_assistant_desc">Erlaubt Werkzeuge, die Assistenten-Berechtigungen brauchen: Bedienungshilfen, Benachrichtigungen und Helligkeit. Erfordert Agent an.</string>
+    <string name="settings_protected_filter">Apps filtern…</string>
+    <string name="settings_protected_filter_clear">Filter löschen</string>
 </resources>

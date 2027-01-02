@@ -112,4 +112,10 @@
     <string name="todo_title">Attività in sospeso</string>
     <string name="todo_hide">Nascondi</string>
     <string name="todo_show">Mostra</string>
+    <string name="settings_agent">Agent</string>
+    <string name="settings_agent_desc">Permette all\'assistente di usare gli strumenti del telefono (aprire app, file, web...). Disattivato, solo chiacchiera.</string>
+    <string name="settings_assistant">Assistant</string>
+    <string name="settings_assistant_desc">Consente gli strumenti che richiedono i permessi di assistente: accessibilità, notifiche e luminosità. Richiede Agent attivo.</string>
+    <string name="settings_protected_filter">Filtra le app…</string>
+    <string name="settings_protected_filter_clear">Cancella il filtro</string>
 </resources>

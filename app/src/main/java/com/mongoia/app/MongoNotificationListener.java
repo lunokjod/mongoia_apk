@@ -1,5 +1,7 @@
 package com.mongoia.app;
 
+import android.content.ComponentName;
+import android.content.Context;
 import android.service.notification.NotificationListenerService;
 
 /**
@@ -12,6 +14,19 @@ public class MongoNotificationListener extends NotificationListenerService {
 
     public static MongoNotificationListener get() {
         return instance;
+    }
+
+    /* Asks the system to bind the service again. Needed when the process has just started
+       or the system unbound the listener while idle or after an app update: without this
+       the instance stays null and the notification tools fail for the whole session. */
+    public static void requestRebind(Context ctx) {
+        if (ctx == null) return;
+        try {
+            NotificationListenerService.requestRebind(
+                    new ComponentName(ctx, MongoNotificationListener.class));
+        } catch (Exception e) {
+            android.util.Log.i("MongoIA", "notification listener rebind failed: " + e);
+        }
     }
 
     @Override

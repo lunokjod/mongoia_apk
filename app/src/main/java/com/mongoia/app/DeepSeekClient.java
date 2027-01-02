@@ -120,7 +120,7 @@ public final class DeepSeekClient {
                 .getString(PREF_MAX_TOOL_ROUNDS, ""));
     }
 
-    private static final String SYSTEM_PROMPT =
+    private static final String BASE_PROMPT =
             "You are a helpful assistant. Always answer in the language indicated below (the one chosen "
             + "in the app Settings) and keep it short: a sentence or two, or a few short lines when that "
             + "is clearer. Do not extend yourself. "
@@ -128,8 +128,10 @@ public final class DeepSeekClient {
             + "platform and language, and carries an origin tag and a [pending tasks: …] tag: if the origin is 'audio (transcribed voice)' the user is speaking to you "
             + "and your answer will be read aloud, so write plain speech (no lists, no symbols, no Markdown); if it is "
             + "'text typed in the box' the user is writing and you may use Markdown (short lists, bold, code, links) as long as "
-            + "it stays brief. "
-            + "You can control the user's phone with tools. At first you only have search_tool, which searches the "
+            + "it stays brief. ";
+
+    private static final String TOOLS_PROMPT =
+            "You can control the user's phone with tools. At first you only have search_tool, which searches the "
             + "phone tool catalog (open apps and URLs, list installed apps, find an app from an "
             + "approximate or misspelled name, dial, SMS, maps, "
             + "alarms, timers, volume, brightness, flashlight, settings, media, camera, device "
@@ -189,6 +191,20 @@ public final class DeepSeekClient {
             + "'screen context' entry with the app and the texts that were on the screen, and the path "
             + "of a screenshot of it: use it to know what the user is talking about, and that path can "
             + "be given to analyze_image (path) if you need to see the screen.";
+
+    private static final String CHAT_ONLY_PROMPT =
+            "No tools are available in this conversation (the Agent option is off in Settings): you cannot control "
+            + "the phone, open apps, read or write files, search the web or change anything; you can only answer "
+            + "with what you know. Do not mention tools, tool calls or Settings options; just answer "
+            + "the user. ";
+
+    private static final String SYSTEM_PROMPT = BASE_PROMPT + TOOLS_PROMPT;
+
+    /* System prompt in use: with the Agent option off the tool instructions are replaced by a
+       chat-only rule so the model knows it cannot act on the phone */
+    static String systemPrompt(boolean agentEnabled) {
+        return agentEnabled ? SYSTEM_PROMPT : BASE_PROMPT + CHAT_ONLY_PROMPT;
+    }
 
     /* Back = new conversation: the session in use is dropped and the next start begins clean
        (otherwise the last session is resumed, see Sessions.resumeLast) */
@@ -375,7 +391,7 @@ public final class DeepSeekClient {
 
                 JSONObject sys = new JSONObject();
                 sys.put("role", "system");
-                sys.put("content", SYSTEM_PROMPT + nameRule(appCtx) + languageRule(appCtx));
+                sys.put("content", systemPrompt(PhoneTools.agentEnabled(appCtx)) + nameRule(appCtx) + languageRule(appCtx));
                 messages.put(sys);
                 JSONArray window = historyWindow(history);
                 for (int i = 0; i < window.length(); i++) messages.put(window.getJSONObject(i));
@@ -558,7 +574,8 @@ public final class DeepSeekClient {
             body.put("messages", messages);
             body.put("stream", true);
             body.put("thinking", new JSONObject().put("type", "disabled"));
-            body.put("tools", PhoneTools.toolsForRequest(ctx));
+            JSONArray tools = PhoneTools.toolsForRequest(ctx);
+            if (tools.length() > 0) body.put("tools", tools);
             /* title only on the very first request of the conversation */
             if (wantTitle && round == 0) body.put("title", new JSONObject().put("enabled", true));
 

@@ -62,9 +62,17 @@ public final class PhoneTools {
     private static final int MAX_SEARCH_RESULTS = 5;
 
     /* tool requirements: if the option is not enabled, the tool is not exposed to the model */
-    private static final int REQ_NONE = 0;
-    private static final int REQ_A11Y = 1;
-    private static final int REQ_NOTIF = 2;
+    static final int REQ_NONE = 0;
+    static final int REQ_A11Y = 1;
+    static final int REQ_NOTIF = 2;
+    /* needs the Assistant option (a special permission) but checks it in its own handler */
+    static final int REQ_ASSISTANT = 3;
+
+    /* Settings toggles (preferences "mongoia"): Agent is the master switch of every tool call;
+       Assistant allows the tools that need Android's assistant permissions (accessibility,
+       notification access, modify system settings) */
+    static final String PREF_AGENT = "agent_enabled";
+    static final String PREF_ASSISTANT = "assistant_enabled";
 
     private interface Handler {
         String run(Context ctx, JSONObject args) throws Exception;
@@ -203,7 +211,7 @@ public final class PhoneTools {
                 """
                 {"type":"object","properties":{"level":{"type":"integer","description":"Brightness percentage from 0 to 100."}},"required":["level"]}
                 """,
-                PhoneTools::setBrightness));
+                REQ_ASSISTANT, PhoneTools::setBrightness));
 
         add(new Tool("toggle_flashlight",
                 "Turn the phone flashlight/torch on or off.",
@@ -560,11 +568,12 @@ public final class PhoneTools {
 
     /** tools sent to the API: search_tool + the tools already loaded in this session. */
     public static JSONArray toolsForRequest(Context ctx) {
+        JSONArray arr = new JSONArray();
+        if (!agentEnabled(ctx)) return arr;
         java.util.Set<String> loaded;
         synchronized (LOADED_LOCK) {
             loaded = new HashSet<>(LOADED);
         }
-        JSONArray arr = new JSONArray();
         arr.put(searchToolDef());
         for (Tool t : CATALOG) {
             if (loaded.contains(t.name) && requirementMet(ctx, t)) arr.put(toolDef(t));
@@ -577,6 +586,12 @@ public final class PhoneTools {
         List<String> names = new ArrayList<>();
         for (Tool t : CATALOG) names.add(t.name);
         return names;
+    }
+
+    /* the requirement of a catalog tool (-1 if the name is unknown) */
+    static int requirementOf(String name) {
+        Tool t = BY_NAME.get(name);
+        return t == null ? -1 : t.requirement;
     }
 
     /* the app on screen, either from the active window or from the last window event */
@@ -597,7 +612,40 @@ public final class PhoneTools {
         return null;
     }
 
-    private static boolean requirementMet(Context ctx, Tool t) {
+    static boolean agentEnabled(Context ctx) {
+        if (ctx == null) return true;
+        try {
+            return ctx.getSharedPreferences("mongoia", Context.MODE_PRIVATE)
+                    .getBoolean(PREF_AGENT, true);
+        } catch (Exception e) {
+            return true;
+        }
+    }
+
+    /* Assistant only makes sense with Agent on: Agent=off forces Assistant off */
+    static boolean assistantEnabled(Context ctx) {
+        if (ctx == null) return true;
+        try {
+            return agentEnabled(ctx) && ctx.getSharedPreferences("mongoia", Context.MODE_PRIVATE)
+                    .getBoolean(PREF_ASSISTANT, true);
+        } catch (Exception e) {
+            return true;
+        }
+    }
+
+    /* Whether the Settings toggles allow a tool: Agent switches every tool call on or off, and
+       the tools that need Android's assistant permissions also need Assistant. */
+    static boolean allowedBySettings(boolean agentOn, boolean assistantOn, int requirement) {
+        if (!agentOn) return false;
+        return requirement == REQ_NONE || assistantOn;
+    }
+
+    private static boolean toolAllowed(Context ctx, Tool t) {
+        return allowedBySettings(agentEnabled(ctx), assistantEnabled(ctx), t.requirement);
+    }
+
+    /* the Android side of the requirement: the option enabled on the device */
+    private static boolean permissionMet(Context ctx, Tool t) {
         switch (t.requirement) {
             case REQ_A11Y:
                 return DeviceAccess.isAccessibilityEnabled(ctx);
@@ -606,6 +654,10 @@ public final class PhoneTools {
             default:
                 return true;
         }
+    }
+
+    private static boolean requirementMet(Context ctx, Tool t) {
+        return toolAllowed(ctx, t) && permissionMet(ctx, t);
     }
 
     private static String requirementDisabledMessage(Tool t) {
@@ -623,13 +675,17 @@ public final class PhoneTools {
             return "Error: invalid JSON arguments: " + argumentsJson;
         }
 
+        if (!agentEnabled(ctx)) {
+            return "Error: tool calls are disabled (the Agent option is off in Settings).";
+        }
         if (SEARCH_TOOL_NAME.equals(name)) {
             return searchAndLoad(ctx, args.optString("query", ""));
         }
 
         Tool t = BY_NAME.get(name);
         if (t == null) return "Error: unknown tool: " + name;
-        if (!requirementMet(ctx, t)) return requirementDisabledMessage(t);
+        if (!toolAllowed(ctx, t)) return "Error: the tool " + name + " is not available.";
+        if (!permissionMet(ctx, t)) return requirementDisabledMessage(t);
         synchronized (LOADED_LOCK) {
             LOADED.add(name);
         }
@@ -691,11 +747,13 @@ public final class PhoneTools {
         }
     }
 
-    private static String catalogSummary() {
-        return "apps/URLs (and finding an app from a wrong name), calls/SMS, maps, alarms/timers, volume, brightness, flashlight, "
-                + "settings (wifi, bluetooth...), media, camera, device status, "
-                + "accessibility (global actions, inspect screen, tap by text, type text), notifications, "
-                + "previous chat sessions (list, read/resume, search and delete), images (show to the user, analyze), "
+    private static String catalogSummary(Context ctx) {
+        String s = "apps/URLs (and finding an app from a wrong name), calls/SMS, maps, alarms/timers, volume, brightness, flashlight, "
+                + "settings (wifi, bluetooth...), media, camera, device status, ";
+        if (assistantEnabled(ctx)) {
+            s += "accessibility (global actions, inspect screen, tap by text, type text), notifications, ";
+        }
+        return s + "previous chat sessions (list, read/resume, search and delete), images (show to the user, analyze), "
                 + "files (list_files, read_file, write_file, append_file, trunc_file, remove_file, and show_file in the chat), "
                 + "maths formulas drawn in the chat (show_formula), "
                 + "asking the user a question with answer options (ask_user), the pending task list (set_todo_list, update_todo_list), "
@@ -708,7 +766,7 @@ public final class PhoneTools {
     private static String searchAndLoad(Context ctx, String query) {
         String q = norm(query);
         if (q.isEmpty()) {
-            return "A query is required. Available categories: " + catalogSummary();
+            return "A query is required. Available categories: " + catalogSummary(ctx);
         }
         String[] tokens = q.split("[^a-z0-9]+");
         List<Tool> matches = new ArrayList<>();
@@ -717,7 +775,9 @@ public final class PhoneTools {
         for (Tool t : CATALOG) {
             int score = scoreTool(t, q, tokens);
             if (score <= 0) continue;
-            if (requirementMet(ctx, t)) {
+            /* hidden by the Settings toggles: not offered and no note about permissions */
+            if (!toolAllowed(ctx, t)) continue;
+            if (permissionMet(ctx, t)) {
                 matches.add(t);
                 scores.add(score);
             } else {
@@ -730,7 +790,7 @@ public final class PhoneTools {
                         + requirementDisabledMessage(blocked.get(0))
                         + " They have not been loaded, so you cannot call them until the user enables it.";
             }
-            return "No tools found for \"" + query + "\". Available categories: " + catalogSummary();
+            return "No tools found for \"" + query + "\". Available categories: " + catalogSummary(ctx);
         }
         for (int i = 0; i < matches.size(); i++) {
             for (int j = i + 1; j < matches.size(); j++) {
@@ -1384,6 +1444,58 @@ public final class PhoneTools {
                 + "You can open the screen with open_settings(page=\"notification_access\") so the user can enable it.";
     }
 
+    private static final long NOTIF_WAIT_STEP_MS = 150;
+    private static final int NOTIF_WAIT_TRIES = 10;          /* 1.5 s in total */
+    private static final long NOTIF_REBIND_COOLDOWN_MS = 2_000;
+    private static volatile long notifRebindAt;
+
+    /* The listener instance only exists while the system keeps the service bound: it may be
+       null when the process just started or after the system unbound it (idle, app update,
+       MIUI battery saving). Ask for a rebind and wait a moment instead of giving up at once. */
+    private static MongoNotificationListener notificationListener(Context ctx) {
+        MongoNotificationListener l = MongoNotificationListener.get();
+        if (l != null) return l;
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (notifRebindAt == 0 || now - notifRebindAt > NOTIF_REBIND_COOLDOWN_MS) {
+            notifRebindAt = now;
+            MongoNotificationListener.requestRebind(ctx);
+        }
+        for (int i = 0; i < NOTIF_WAIT_TRIES; i++) {
+            try { Thread.sleep(NOTIF_WAIT_STEP_MS); } catch (InterruptedException e) { break; }
+            l = MongoNotificationListener.get();
+            if (l != null) return l;
+        }
+        return null;
+    }
+
+    /* Active notifications from a connected listener; null when the service could not be
+       connected. If getActiveNotifications() fails (the service was unbound between the
+       check and the call) it forces a new binding and retries once. */
+    private static StatusBarNotification[] activeNotifications(Context ctx,
+            MongoNotificationListener[] outListener) {
+        for (int attempt = 0; attempt < 2; attempt++) {
+            MongoNotificationListener listener = notificationListener(ctx);
+            if (listener == null) return null;
+            try {
+                StatusBarNotification[] nodes = listener.getActiveNotifications();
+                if (outListener != null) outListener[0] = listener;
+                return nodes == null ? new StatusBarNotification[0] : nodes;
+            } catch (Exception e) {
+                android.util.Log.i("MongoIA", "getActiveNotifications failed: " + e);
+                notifRebindAt = 0;
+                MongoNotificationListener.requestRebind(ctx);
+                try { Thread.sleep(NOTIF_WAIT_STEP_MS * 2); } catch (InterruptedException ie) { break; }
+            }
+        }
+        return null;
+    }
+
+    private static String notificationsNotConnectedMessage() {
+        return "MongoIA's NOTIFICATION ACCESS option is ENABLED but the service is not connected right now, "
+                + "so I cannot read or clear notifications yet. Turn the option off and on again (" + NOTIF_ENABLE_HOWTO
+                + ") and try again.";
+    }
+
     private static String getAccessibilityStatus(Context ctx, JSONObject args) {
         boolean a11y = DeviceAccess.isAccessibilityEnabled(ctx);
         boolean notif = DeviceAccess.isNotificationAccessEnabled(ctx);
@@ -1400,6 +1512,8 @@ public final class PhoneTools {
         MongoAccessibilityService svc = MongoAccessibilityService.get();
         sb.append("\n- Accessibility service connected: ").append(svc != null ? "yes" : "NO");
         if (svc != null) sb.append(" (").append(imeState(svc)).append(")");
+        sb.append("\n- Notification listener connected: ")
+                .append(MongoNotificationListener.get() != null ? "yes" : "NO");
         return sb.toString();
     }
 
@@ -2143,13 +2257,10 @@ public final class PhoneTools {
 
     private static String readNotifications(Context ctx, JSONObject args) {
         if (!DeviceAccess.isNotificationAccessEnabled(ctx)) return notificationsDisabledMessage();
-        MongoNotificationListener listener = MongoNotificationListener.get();
-        if (listener == null) {
-            return "Notification access is enabled but the service is still connecting; try again.";
-        }
+        StatusBarNotification[] nodes = activeNotifications(ctx, null);
+        if (nodes == null) return notificationsNotConnectedMessage();
+        if (nodes.length == 0) return "No active notifications.";
         try {
-            StatusBarNotification[] nodes = listener.getActiveNotifications();
-            if (nodes == null || nodes.length == 0) return "No active notifications.";
             PackageManager pm = ctx.getPackageManager();
             List<StatusBarNotification> visible = new ArrayList<>();
             for (StatusBarNotification sbn : nodes) {
@@ -2193,20 +2304,17 @@ public final class PhoneTools {
 
     private static String clearNotifications(Context ctx, JSONObject args) {
         if (!DeviceAccess.isNotificationAccessEnabled(ctx)) return notificationsDisabledMessage();
-        MongoNotificationListener listener = MongoNotificationListener.get();
-        if (listener == null) {
-            return "Notification access is enabled but the service is still connecting; try again.";
-        }
+        MongoNotificationListener[] holder = new MongoNotificationListener[1];
+        StatusBarNotification[] nodes = activeNotifications(ctx, holder);
+        if (nodes == null) return notificationsNotConnectedMessage();
+        MongoNotificationListener listener = holder[0];
         try {
-            StatusBarNotification[] nodes = listener.getActiveNotifications();
             int count = 0;
-            if (nodes != null) {
-                for (StatusBarNotification sbn : nodes) {
-                    if (ctx.getPackageName().equals(sbn.getPackageName())) continue;
-                    if (ProtectedApps.isProtected(ctx, sbn.getPackageName())) continue;
-                    listener.cancelNotification(sbn.getKey());
-                    count++;
-                }
+            for (StatusBarNotification sbn : nodes) {
+                if (ctx.getPackageName().equals(sbn.getPackageName())) continue;
+                if (ProtectedApps.isProtected(ctx, sbn.getPackageName())) continue;
+                listener.cancelNotification(sbn.getKey());
+                count++;
             }
             return "Notifications cleared: " + count;
         } catch (Exception e) {

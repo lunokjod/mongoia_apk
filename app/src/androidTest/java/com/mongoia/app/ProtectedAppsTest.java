@@ -119,4 +119,29 @@ public class ProtectedAppsTest {
         String msg = ProtectedApps.blockedMessage(ctx, "com.example.secret");
         assertTrue(msg.contains("com.example.secret"));
     }
+
+    @Test
+    public void allProtectedIsFalseAsSoonAsOneAppIsNot() {
+        ProtectedApps.setAll(ctx, true);
+        java.util.List<String> pkgs = java.util.Arrays.asList(
+                "com.example.one", "com.example.two", "com.example.three");
+        assertTrue(ProtectedApps.areAllProtected(ctx, pkgs));
+
+        ProtectedApps.set(ctx, "com.example.two", false);
+        assertFalse(ProtectedApps.areAllProtected(ctx, pkgs));
+        /* the other direction: all off, only one on */
+        ProtectedApps.setAll(ctx, false);
+        assertFalse(ProtectedApps.areAllProtected(ctx, pkgs));
+        ProtectedApps.set(ctx, "com.example.one", true);
+        ProtectedApps.set(ctx, "com.example.two", true);
+        assertFalse(ProtectedApps.areAllProtected(ctx, pkgs));
+        ProtectedApps.set(ctx, "com.example.three", true);
+        assertTrue(ProtectedApps.areAllProtected(ctx, pkgs));
+
+        /* an empty list falls back to the stored default */
+        ProtectedApps.setAll(ctx, true);
+        assertTrue(ProtectedApps.areAllProtected(ctx, java.util.Collections.emptyList()));
+        ProtectedApps.setAll(ctx, false);
+        assertFalse(ProtectedApps.areAllProtected(ctx, java.util.Collections.emptyList()));
+    }
 }

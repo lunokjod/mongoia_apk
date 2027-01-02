@@ -18,4 +18,12 @@ public final class SharedPreferencesHelper {
     public void putString(String key, String value) {
         prefs.edit().putString(key, value).apply();
     }
+
+    public boolean getBoolean(String key, boolean def) {
+        return prefs.getBoolean(key, def);
+    }
+
+    public void putBoolean(String key, boolean value) {
+        prefs.edit().putBoolean(key, value).apply();
+    }
 }

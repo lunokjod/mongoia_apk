@@ -112,4 +112,10 @@
     <string name="todo_title">Tarefas pendentes</string>
     <string name="todo_hide">Ocultar</string>
     <string name="todo_show">Mostrar</string>
+    <string name="settings_agent">Agent</string>
+    <string name="settings_agent_desc">Permite ao assistente usar as ferramentas do telemóvel (abrir apps, ficheiros, web...). Desativado, apenas conversa.</string>
+    <string name="settings_assistant">Assistant</string>
+    <string name="settings_assistant_desc">Permite as ferramentas que precisam de permissões de assistente: acessibilidade, notificações e brilho. Requer Agent ativo.</string>
+    <string name="settings_protected_filter">Filtrar aplicações…</string>
+    <string name="settings_protected_filter_clear">Limpar o filtro</string>
 </resources>

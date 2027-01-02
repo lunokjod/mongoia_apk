@@ -318,4 +318,82 @@ public class PhoneToolsInstrumentedTest {
         assertNotNull(anyView);
         assertEquals("*/*", anyView.getType());
     }
+
+    /* ------------------------------ Agent / Assistant toggles ------------------------------ */
+
+    @Test
+    public void agentOffHidesEveryToolAndRefusesToExecute() {
+        android.content.SharedPreferences prefs =
+                ctx.getSharedPreferences("mongoia", Context.MODE_PRIVATE);
+        boolean oldAgent = prefs.getBoolean(PhoneTools.PREF_AGENT, true);
+        boolean oldAssistant = prefs.getBoolean(PhoneTools.PREF_ASSISTANT, true);
+        try {
+            prefs.edit().putBoolean(PhoneTools.PREF_AGENT, true)
+                    .putBoolean(PhoneTools.PREF_ASSISTANT, true).commit();
+            assertTrue(PhoneTools.agentEnabled(ctx));
+            PhoneTools.resetSession();
+
+            /* with Agent off no tools travel, not even search_tool; Assistant is forced off too */
+            prefs.edit().putBoolean(PhoneTools.PREF_AGENT, false)
+                    .putBoolean(PhoneTools.PREF_ASSISTANT, true).commit();
+            assertFalse(PhoneTools.agentEnabled(ctx));
+            assertFalse(PhoneTools.assistantEnabled(ctx));
+            assertEquals(0, PhoneTools.toolsForRequest(ctx).length());
+            assertTrue(PhoneTools.execute(ctx, "search_tool", "{\"query\":\"volume\"}")
+                    .contains("disabled"));
+            assertTrue(PhoneTools.execute(ctx, "set_volume", "{\"level\":50}")
+                    .contains("disabled"));
+        } finally {
+            prefs.edit().putBoolean(PhoneTools.PREF_AGENT, oldAgent)
+                    .putBoolean(PhoneTools.PREF_ASSISTANT, oldAssistant).commit();
+            PhoneTools.resetSession();
+        }
+    }
+
+    @Test
+    public void assistantOffSilentlyHidesThePermissionTools() {
+        android.content.SharedPreferences prefs =
+                ctx.getSharedPreferences("mongoia", Context.MODE_PRIVATE);
+        boolean oldAgent = prefs.getBoolean(PhoneTools.PREF_AGENT, true);
+        boolean oldAssistant = prefs.getBoolean(PhoneTools.PREF_ASSISTANT, true);
+        try {
+            prefs.edit().putBoolean(PhoneTools.PREF_AGENT, true)
+                    .putBoolean(PhoneTools.PREF_ASSISTANT, false).commit();
+            assertFalse(PhoneTools.assistantEnabled(ctx));
+            PhoneTools.resetSession();
+
+            /* an accessibility-only tool is not found at all: no "not available" / "enable it" note */
+            String none = PhoneTools.execute(ctx, "search_tool", "{\"query\":\"xy\"}");
+            assertTrue(none, none.startsWith("No tools found"));
+            assertFalse(none, none.contains("DISABLED"));
+            assertFalse(none, none.contains("NOT available"));
+            String other = PhoneTools.execute(ctx, "search_tool", "{\"query\":\"tap_text\"}");
+            assertFalse(other, other.contains("tap_text("));
+            assertFalse(other, other.contains("NOTE: related tools"));
+
+            /* and calling it directly is refused without mentioning permissions */
+            String refused = PhoneTools.execute(ctx, "tap_xy", "{\"x\":10,\"y\":10}");
+            assertTrue(refused, refused.contains("not available"));
+            assertFalse(refused, refused.contains("DISABLED"));
+
+            /* a plain tool still works (notifications are hidden, volume is offered) */
+            String plain = PhoneTools.execute(ctx, "search_tool", "{\"query\":\"volume\"}");
+            assertTrue(plain, plain.contains("set_volume"));
+            assertFalse(plain, plain.contains("read_notifications"));
+
+            /* brightness needs Assistant too, even though its Android permission is separate */
+            String bright = PhoneTools.execute(ctx, "search_tool", "{\"query\":\"brightness\"}");
+            assertFalse(bright, bright.contains("set_brightness"));
+
+            /* once loaded, the assistant tools do not travel in toolsForRequest either */
+            PhoneTools.execute(ctx, "search_tool", "{\"query\":\"volume\"}");
+            JSONArray tools = PhoneTools.toolsForRequest(ctx);
+            assertTrue(hasTool(tools, "set_volume"));
+            assertFalse(hasTool(tools, "tap_xy"));
+        } finally {
+            prefs.edit().putBoolean(PhoneTools.PREF_AGENT, oldAgent)
+                    .putBoolean(PhoneTools.PREF_ASSISTANT, oldAssistant).commit();
+            PhoneTools.resetSession();
+        }
+    }
 }
