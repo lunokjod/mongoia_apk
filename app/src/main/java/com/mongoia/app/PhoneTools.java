@@ -515,6 +515,13 @@ public final class PhoneTools {
         return arr;
     }
 
+    /* every tool name in the catalog, in order (the tests check every one has a test) */
+    static List<String> toolNames() {
+        List<String> names = new ArrayList<>();
+        for (Tool t : CATALOG) names.add(t.name);
+        return names;
+    }
+
     /* the app on screen, either from the active window or from the last window event */
     private static String foregroundPackage(MongoAccessibilityService svc) {
         try {

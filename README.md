@@ -40,7 +40,10 @@ The unit tests run on the JVM (no device needed). They cover the parts of the ap
 Java — Markdown to plain text, the Settings parsing (`max_tool_rounds`, assistant names, language
 rule, `latest_reminder`), the session history window and search snippets, the app-name matching
 and SSRF address filter of `PhoneTools`, the image MIME detection, the FFT and voice-centred band
-layout of `AudioScope`, and the TTS language fallbacks:
+layout of `AudioScope`, the TTS language fallbacks and **one test per tool call** (`ToolCallsTest`:
+argument checks, option gating and listeners for the tools that need no `Context`, plus
+`everyToolCallInTheCatalogHasATest()` which fails when a tool is added to the catalog without a
+test — the device-only tools are listed there and tested in `ToolCallsInstrumentedTest`):
 
 ```bash
 JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64 ~/.gradle/wrapper/dists/gradle-8.11.1-bin/*/gradle-8.11.1/bin/gradle testDebugUnitTest
@@ -82,12 +85,19 @@ unknown/empty packages protected, MongoIA itself never, `set`, `setAll`, `blocke
 `Markdown.render` (the spans: bold/italic/bold-italic/strike, inline code and code blocks,
 headings, bullets, ordered lists, quotes, rules, links with their URL, images without URL,
 newlines), `ToolChat.describe` (search_tool hidden, unknown tools, broken arguments, numbers,
-40-char cut, one line for every catalog tool) and the tool catalog (`search_tool` loads tools,
+40-char cut, one line for every catalog tool), the tool catalog (`search_tool` loads tools,
 only loaded ones travel, `resetSession`, empty query categories, unknown tool, invalid JSON,
-`get_accessibility_status`). Each test restores what it touches (API key, protected apps,
-sessions), so running them on a phone does not wipe what the user has configured.
+`get_accessibility_status`) and one test per device-only tool call (`ToolCallsInstrumentedTest`:
+`list_apps`, `open_app`, `find_app`, the intents of `open_url`/`dial_number`/`send_sms`/
+`navigate_to`/`set_timer`/`set_alarm`/`open_settings`/`open_camera` recorded instead of opened
+with a `ContextWrapper`, `set_volume` at the current level, `toggle_flashlight`, `media_control`,
+`set_brightness`, `get_device_status`, `app_background`, `list_sessions`/`read_session`/
+`delete_session`/`search_sessions` and `show_image` with a real PNG from the cache folder). Each
+test restores what it touches (API key, protected apps, sessions, volume), so running them on a
+phone does not wipe what the user has configured.
 
-Last run on the Redmi (Android 14): **65 tests OK**.
+Last run on the Redmi (Android 14): **112 tests OK** (22 of them in `ToolCallsInstrumentedTest`). On
+the JVM: **166 tests OK** (30 of them in `ToolCallsTest`).
 
 Note on MIUI (Redmi): installing a **new** package over adb (the first install of the
 `com.mongoia.app.test` APK) fails with `INSTALL_FAILED_USER_RESTRICTED` — MIUI opens its own
