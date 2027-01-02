@@ -2057,12 +2057,26 @@ public class MainActivity extends Activity {
                     .put("n", name == null ? "" : name)
                     .put("a", arguments == null ? "" : arguments));
         } catch (Exception ignored) {}
-        int start = logContent.length();
-        logContent.append(line);
-        logContent.setSpan(new android.text.style.RelativeSizeSpan(0.55f),
-                start, logContent.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        logContent.append('\n');
+        appendSmallLine(line, 0);
         refreshLogIfLive();
+    }
+
+    /* the tool-call and prompt lines are printed at 55 % of the chat size; SmallLineSpan trims
+       their line box to the small text, or a one-line entry would take most of a full line */
+    private static final float SMALL_LINE_TEXT = 0.55f;
+
+    private void appendSmallLine(String line, int color) {
+        int start = logContent.length();
+        logContent.append(line).append('\n');
+        int end = logContent.length();
+        logContent.setSpan(new android.text.style.RelativeSizeSpan(SMALL_LINE_TEXT),
+                start, end, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        logContent.setSpan(new SmallLineSpan(Math.round(dp(4) * 0.85f)),
+                start, end, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        if (color != 0) {
+            logContent.setSpan(new android.text.style.ForegroundColorSpan(color),
+                    start, end, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
     }
 
     /*
@@ -2091,14 +2105,7 @@ public class MainActivity extends Activity {
                         .put("h", fingerprint == null ? "" : fingerprint));
             } catch (Exception ignored) {}
         }
-        int start = logContent.length();
-        logContent.append(line);
-        logContent.setSpan(new android.text.style.RelativeSizeSpan(0.55f),
-                start, logContent.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        logContent.setSpan(new android.text.style.ForegroundColorSpan(
-                        Color.parseColor("#8FA9C4")),
-                start, logContent.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        logContent.append('\n');
+        appendSmallLine(line, Color.parseColor("#8FA9C4"));
         refreshLogIfLive();
     }
 
