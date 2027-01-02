@@ -21,11 +21,11 @@ it is faster and cheaper than screenshots. Everything below was checked on this 
 
 ## Opening a chat — the fast way (3 calls, no screenshot)
 1. `type_text` with `field="Search Chats"` and the name, e.g.
-   `{"text":"Anna","field":"Search Chats"}`: it focuses the top field and writes the name in one step.
+   `{"text":"Nom","field":"Search Chats"}`: it focuses the top field and writes the name in one step.
 2. `inspect_screen`: the results ARE readable. Under the `Chats` heading each row is
    `Name, 2 members` / `Name, bot` / `Name, last seen ...`; below, `Messages` holds the text hits if
    you searched for words. A `Clear` button empties the search.
-3. `tap_text` with the exact result line, e.g. `{"text":"Anna, 2 members"}` (partial text works,
+3. `tap_text` with the exact result line, e.g. `{"text":"Nom, 2 members"}` (partial text works,
    but the full label never opens the wrong chat). The chat opens.
 - The header of the results shows filter chips `Chats`, `Channels`, `Apps`, `Posts`, `Media`,
   `Downloads`; leave them on `Chats` unless the user asked for a channel or a media search.

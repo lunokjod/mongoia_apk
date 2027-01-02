@@ -19,7 +19,7 @@ was checked on this app.
 ## Contacts tab (the list)
 - `Your info` + the user's own name (+ `Share`), then the `Favorites` section, then the contacts
   in alphabetical order with letter headers (`A`) — **each contact is one text node with its
-  name** (`Anna Puig Serra`), so `tap_text` with the name opens it.
+  name** (`Nom Cognom`), so `tap_text` with the name opens it.
 - The blue **+** button at the bottom right is `Create contact` (id `floating_action_button`).
 - **Long-press a row** (a selection gesture, not a tap) enters selection mode: the bar shows
   `1 selected`, `Close`, `Share`, `Delete` and `More options` → `Select all`.
@@ -28,8 +28,8 @@ was checked on this app.
 ## Finding a contact — the fast way (no screenshot)
 1. `tap_text` `{"text":"Search contacts"}` — the field becomes a real search box (its id changes
    to `open_search_view_edit_text`) and the keyboard opens.
-2. `type_text` `{"text":"Anna"}` — no `field=`: the search field is focused.
-3. The results are plain rows with the contact name; `tap_text` `{"text":"Anna Puig Serra"}`
+2. `type_text` `{"text":"Nom"}` — no `field=`: the search field is focused.
+3. The results are plain rows with the contact name; `tap_text` `{"text":"Nom Cognom"}`
    opens the contact. The search is live and forgiving (accents, partial words, second surnames).
 4. `Clear text` (the X, id `open_search_view_clear_button`) empties it; `Back` (id/desc `Back`,
    top left) leaves the search and returns to the list.
@@ -64,7 +64,7 @@ The detail screen, top to bottom:
    `More options for contact menu` (only `Help & feedback`).
 3. `Picture & calling card` card: `Add contact photo`, `Add calling card`,
    `More options for photo editor menu` — never needed for a plain contact.
-4. **Name**: `type_text` `{"text":"Anna Puig","field":"Name"}` (the field's content description
+4. **Name**: `type_text` `{"text":"Nom","field":"Name"}` (the field's content description
    is `Name`, so `field=` finds it). The chevron next to it (`Show more`) splits the name into
    `First name`, `Middle name` and `Last name` (each row gets a `Delete <part>` button).
 5. `Company` (the field's hint).
@@ -117,7 +117,7 @@ contact as it was.
 ## Highlights tab
 `Favorites` (tiles of the favourites), `Suggestions` (rows with `Reject suggestion`,
 `Add suggestion to favorites` and `Open information about suggestions`), `For you` (cards such as
-`🎂 Anna Puig Serra's birthday` + the date, with `More options`, `Add notification`, `Message`) and
+`🎂 Nom Cognom's birthday` + the date, with `More options`, `Add notification`, `Message`) and
 `Recents` (the contacts seen lately, with `More options`).
 
 ## Organize tab
@@ -142,8 +142,8 @@ Account`, `Last sync …`), then the rows `Google Contacts sync settings`, `Merg
   (`app_foreground`) to explain.
 
 ## Quick recipes
-- *"quin és el telèfon de l'Anna Puig Serra?"* → `tap_text "Search contacts"` → `type_text` →
-  `tap_text "Anna Puig Serra"` → `inspect_screen` → read the number above its label.
+- *"quin és el telèfon de l'Nom Cognom?"* → `tap_text "Search contacts"` → `type_text` →
+  `tap_text "Nom Cognom"` → `inspect_screen` → read the number above its label.
 - *"crea un contacte amb el nom X i el telèfon 123456789"* → `tap_text "Create contact"` →
   `type_text {"text":"X","field":"Name"}` → scroll to the `+34` field → tap it → `type_text`
   `"123456789"` → `tap_text "Save"`.
