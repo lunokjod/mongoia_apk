@@ -252,12 +252,14 @@ public final class PhoneTools {
                 "Connect to a Chromecast device (the name comes from cast_list; a part of the name "
                         + "is enough). Once connected, cast_play sends media to it and cast_control "
                         + "drives the playback. If another app is casting to the device the tool "
-                        + "refuses and says what is playing: ask the user before taking the device "
-                        + "over, and then call it again with force.",
+                        + "refuses and says what is playing: a Chromecast runs one receiver app at "
+                        + "a time, so taking the device over STOPS that app and its playback. "
+                        + "Never pass force=true on your own: ask the user first (ask_user) and "
+                        + "only call it again with force=true when they say yes.",
                 "cast chromecast connect connectar enllacar enllaçar emparellar tv televisio televisió "
                         + "pantalla connect to device",
                 """
-                {"type":"object","properties":{"device":{"type":"string","description":"Name of the Chromecast device as shown by cast_list."},"force":{"type":"boolean","description":"Take the device over even if another app is casting to it (that stops its playback). Only when the user confirms."}},"required":["device"]}
+                {"type":"object","properties":{"device":{"type":"string","description":"Name of the Chromecast device as shown by cast_list."},"force":{"type":"boolean","description":"Take the device over even if another app is casting to it. That app and its playback stop. Only with the user's explicit yes."}},"required":["device"]}
                 """,
                 PhoneTools::castConnect));
 
@@ -281,7 +283,9 @@ public final class PhoneTools {
 
         add(new Tool("cast_control",
                 "Control the playback on the connected Chromecast: play, pause, stop, mute, unmute, "
-                        + "seek (value in seconds) or volume (value 0-100).",
+                        + "seek (value in seconds) or volume (value 0-100). It only drives what "
+                        + "MongoIA itself cast: another app's playback cannot be controlled without "
+                        + "taking the device over, which stops it.",
                 "cast chromecast pausa pausar pause play reproduir stop aturar mute silenci volume "
                         + "seek saltar endavant enrere segons",
                 """
@@ -291,7 +295,10 @@ public final class PhoneTools {
 
         add(new Tool("cast_status",
                 "What the Chromecast is doing: the connected device, its volume, the state (playing, "
-                        + "paused, buffering), the title and the position of what is playing.",
+                        + "paused, buffering), the title and the position of what is playing. It also "
+                        + "works with no connection: it reads what another app is playing on a known "
+                        + "device (title, state, position, duration) without interrupting it, so use "
+                        + "it to answer questions about the television instead of connecting.",
                 "cast chromecast estat estado state que reprodueix que sona que suena quan queda "
                         + "volum duracio durada posicio posició",
                 """
